@@ -44,6 +44,7 @@ from ..agent_storage.user_kb_store import (
     _source_ancestors,
 )
 from ..auth.security import check_csrf, check_local_origin, cookie
+from ..public_content_source import SourceResolutionError, is_public_selection
 from .hmac_auth import normalize_clock
 from .validation import (
     MAX_SAFE_INTEGER,
@@ -156,9 +157,20 @@ class NotesService:
         self.research = research_store
         self.auth_config = auth_config
         self.clock = normalize_clock(clock)
+        self.public_source_resolver = None
         self._receipt_mac_key = _receipt_mac_key(kb_store, auth_config)
         with self._research_connection() as db:
             install_catalog_tracking(db)
+
+    def resolve_public_source(self, target, expected_text=None):
+        if self.public_source_resolver is None:
+            raise NotesError(404, "not_found")
+        try:
+            return self.public_source_resolver.resolve(target, expected_text)
+        except SourceResolutionError as error:
+            if error.code == "source_unavailable":
+                raise NotesError(404, "not_found") from None
+            raise NotesError(422, "validation_failed") from None
 
     def current_member(self, member, *, writing=False):
         owner = (
@@ -589,6 +601,8 @@ class NotesService:
                 return self._outcome(event, current, "version_conflict")
             if event["highlightText"] and archived:
                 return self._outcome(event, current, "report_archived")
+            if is_public_selection(event["target"]):
+                self.resolve_public_source(event["target"], event["highlightText"])
         note_id = current["noteId"] if current else str(uuid4())
         source_key = current.get("sourceKey") if current else "note:" + note_id
         savepoint = "notes_" + uuid4().hex
