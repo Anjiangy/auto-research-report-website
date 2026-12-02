@@ -93,6 +93,8 @@ def build_agent_notes_router(
         auth_config=auth_config,
         clock=clock,
     )
+    # Match Agent's service composition hook; preserve the frozen Notes factory.
+    router.service = service
     hmac_auth = HMACAuthenticator(control_store, integration_secret_resolver, clock=clock)
 
     async def prepare(request, allowed=(), maximum=MAX_EVENT_BYTES):
@@ -114,6 +116,14 @@ def build_agent_notes_router(
         return Response(
             json_bytes(response), media_type="application/json", headers=RESPONSE_HEADERS
         )
+
+    @router.get("/api/notes/v1/public-source")
+    async def public_source(request: Request):
+        raw, params = await prepare(request, ("dailyReportId", "anchor"))
+        await service.authenticate_user(request)
+        require(not raw and set(params) == {"dailyReportId", "anchor"})
+        result = await run_in_threadpool(service.resolve_public_source, params)
+        return JSONResponse(result, headers=RESPONSE_HEADERS)
 
     @router.get("/api/notes/v1/items")
     async def list_items(request: Request):

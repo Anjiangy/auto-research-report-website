@@ -1,0 +1,9 @@
+.public-selection-tools {
+  position: sticky; bottom: 16px; z-index: 20; margin: 16px auto; max-width: 720px;
+  padding: 16px; border: 1px solid #8093a3; border-radius: 12px;
+  background: Canvas; color: CanvasText; box-shadow: 0 4px 18px #0002;
+}
+.public-selection-tools blockquote { max-height: 120px; overflow: auto; margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.public-selection-tools button { margin: 0 8px 8px 0; padding: 6px 12px; cursor: pointer; }
+.public-selection-tools p { margin: 4px 0 0; }
+.public-content-selection [data-report-pointer] { white-space: pre-wrap; }
