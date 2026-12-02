@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { codePointOffsetToUtf16Offset } from "./WorkbenchReportSelection";
 import { useWorkbenchSession } from "./WorkbenchSession";
@@ -59,6 +59,10 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [railWidth, setRailWidth] = useState<number | null>(null);
+  const [compactExpanded, setCompactExpanded] = useState(false);
+  const panelId = useId();
+  const compactTrigger = useRef<HTMLButtonElement>(null);
+  const quote = useRef<HTMLQuoteElement>(null);
   const [fadingContent, setFadingContent] = useState<{
     selection: PublicSelection | null; message: string; busy: boolean;
   } | null>(null);
@@ -68,7 +72,11 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const active = selected?.target.dailyReportId === identity ? selected : null;
   const toolsOpen = enabled && Boolean(active || message);
+  const panelOpen = toolsOpen && (railWidth !== null || compactExpanded);
   const toolsContent = toolsOpen ? { selection: active, message, busy } : fadingContent;
+  useEffect(() => {
+    if (compactExpanded && railWidth === null && toolsOpen) quote.current?.focus({ preventScroll: true });
+  }, [compactExpanded, railWidth, toolsOpen]);
   // Measure existing whitespace; the toolbar must never take width from the report.
   useEffect(() => {
     if (!enabled || !root.current) return;
@@ -95,6 +103,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     const clear = () => {
       generation.current++; api?.cancelPending(); setSelected(null); setMessage(""); setBusy(false);
       setFadingContent(null);
+      setCompactExpanded(false);
       callbacks.current.onSelectionChange?.(null);
     };
     clear();
@@ -116,12 +125,19 @@ export default function PublicContentSelection({ source, blocks, children, onSel
 
   function dismiss() {
     generation.current++; api?.cancelPending(); setSelected(null); setMessage(""); setBusy(false);
+    setCompactExpanded(false);
     callbacks.current.onSelectionChange?.(null);
+  }
+
+  function collapse() {
+    setCompactExpanded(false);
+    compactTrigger.current?.focus({ preventScroll: true });
   }
 
   function capture() {
     if (!enabled || !root.current) return;
     generation.current++; api?.cancelPending(); setBusy(false);
+    setCompactExpanded(false);
     try {
       const next = capturePublicSelection(root.current, source, blocks);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
@@ -158,25 +174,36 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {
-    if (event.key === "Escape") dismiss();
+    if (event.key === "Escape") {
+      if (railWidth === null && compactExpanded) collapse();
+      else dismiss();
+    }
     else if (event.shiftKey && event.key.startsWith("Arrow")) capture();
   }}>
     {!enabled && mirrorHref && <p data-selection-ignore="true"><a href={mirrorHref}>去工作台选取原文</a></p>}
     <div className="public-selection-body">{children}</div>
     {enabled && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
-      data-placement={railWidth === null ? "below" : "right"} style={railWidth === null ? undefined : { width: railWidth }}>
-      <aside className="public-selection-tools" aria-label="原文选取" data-selection-ignore="true"
-        data-open={toolsOpen} aria-hidden={!toolsOpen} inert={!toolsOpen}>
-        <div className="public-selection-tools-heading">原文选取</div>
-        {toolsContent?.selection && <>
-          <blockquote>{toolsContent.selection.highlightText}</blockquote>
-          <div className="public-selection-actions">
-            <button type="button" disabled={!toolsOpen || busy} onClick={() => void verify()}>核验原文</button>
-            <button type="button" disabled={!toolsOpen} onClick={() => active && void copy(active.target)}>复制原文定位链接</button>
+      data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
+      style={railWidth === null ? undefined : { width: railWidth }}>
+      {railWidth === null && toolsOpen && <button className="public-selection-trigger" ref={compactTrigger}
+        type="button" aria-label="展开选文面板" aria-expanded={compactExpanded} aria-controls={panelId}
+        onClick={() => compactExpanded ? collapse() : setCompactExpanded(true)}>选文</button>}
+      <aside id={panelId} className="public-selection-tools" aria-label="原文选取" data-selection-ignore="true"
+        data-open={panelOpen} aria-hidden={!panelOpen} inert={!panelOpen}>
+        {toolsContent?.selection && <blockquote ref={quote} tabIndex={0} aria-label="选取的原文">
+          {toolsContent.selection.highlightText}
+        </blockquote>}
+        <div className="public-selection-footer">
+          <div className="public-selection-actions" role="group" aria-label="选文操作">
+            {toolsContent?.selection && <>
+              <button type="button" disabled={!panelOpen || busy} onClick={() => void verify()}>核验原文</button>
+              <button type="button" aria-label="复制原文定位链接" disabled={!panelOpen} onClick={() => active && void copy(active.target)}>复制定位</button>
+            </>}
+            {railWidth === null && <button type="button" disabled={!panelOpen} onClick={collapse}>收起</button>}
+            <button type="button" disabled={!panelOpen} onClick={dismiss}>取消</button>
           </div>
-        </>}
-        <p role="status">{toolsContent?.busy ? "正在核验原文…" : toolsContent?.message}</p>
-        <button className="public-selection-dismiss" type="button" disabled={!toolsOpen} onClick={dismiss}>取消</button>
+          <p role="status">{toolsContent?.busy ? "正在核验原文…" : toolsContent?.message}</p>
+        </div>
       </aside>
     </div>}
   </div>;

@@ -3,16 +3,13 @@
 /* Keep the report's original width and position at every viewport size. */
 .public-selection-rail { min-width: 0; }
 .public-selection-rail[data-present="false"] { display: none; }
-.public-selection-rail[data-placement="below"] { margin-top: 16px; }
 .public-selection-tools {
   box-sizing: border-box;
-  margin: 0 0 16px;
-  padding: 16px;
-  border: 1px solid var(--border-default, #8093a3);
-  border-radius: 12px;
-  background: var(--bg-surface, Canvas);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--header-height, 72px) - 40px);
+  margin: 0;
   color: var(--ink-primary, CanvasText);
-  box-shadow: var(--shadow-md, 0 4px 18px #0002);
   opacity: 0;
   visibility: hidden;
   transform: translateY(6px);
@@ -31,34 +28,49 @@
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.public-selection-tools-heading { margin-bottom: 12px; font-size: 14px; font-weight: 700; }
 .public-selection-tools blockquote {
-  max-height: min(160px, 24vh);
+  box-sizing: content-box;
+  min-height: 0;
+  max-height: min(427px, 64dvh);
   overflow: auto;
-  margin: 0 0 14px;
-  padding-inline-start: 10px;
-  border-inline-start: 3px solid var(--brand-primary, #496cb5);
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border-default, #8093a3);
+  border-radius: 12px;
+  background: var(--bg-surface, Canvas);
+  box-shadow: var(--shadow-md, 0 4px 18px #0002);
   font-size: 13px;
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.public-selection-actions { display: grid; gap: 8px; }
-.public-selection-tools button {
-  padding: 8px 10px;
+.public-selection-footer {
+  flex-shrink: 0;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-default, #8093a3);
+  border-radius: 8px;
+  background: var(--bg-surface, Canvas);
+}
+.public-selection-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.public-selection-tools button,
+.public-selection-trigger {
+  min-height: 28px;
+  padding: 3px 6px;
   border: 1px solid var(--border-default, #8093a3);
   border-radius: 8px;
   background: var(--bg-subtle, Canvas);
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
 }
 .public-selection-tools button:hover { background: var(--bg-hover, #edf1f6); }
-.public-selection-tools button:focus-visible { outline: 2px solid var(--brand-primary, #496cb5); outline-offset: 2px; }
+.public-selection-tools :focus-visible,
+.public-selection-trigger:focus-visible { outline: 2px solid var(--brand-primary, #496cb5); outline-offset: 2px; }
 .public-selection-tools button:disabled { cursor: default; opacity: 0.6; }
-.public-selection-tools .public-selection-dismiss { margin-top: 10px; background: transparent; }
-.public-selection-tools p { margin: 10px 0 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.public-selection-tools p { margin: 6px 0 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .public-selection-tools p:empty { display: none; }
 .public-content-selection [data-report-pointer] { white-space: pre-wrap; }
 
@@ -72,9 +84,29 @@
 .public-selection-rail[data-placement="right"] .public-selection-tools {
   position: sticky;
   top: calc(var(--header-height, 72px) + 20px);
-  max-height: calc(100dvh - var(--header-height, 72px) - 40px);
+}
+
+/* A user-opened panel keeps actions reachable without changing report geometry. */
+.public-selection-trigger {
+  position: fixed;
+  top: calc(var(--header-height, 72px) + 20px);
+  right: 8px;
+  z-index: 81;
+  background: var(--bg-surface, Canvas);
+  color: var(--ink-primary, CanvasText);
+  box-shadow: var(--shadow-md, 0 4px 18px #0002);
+}
+.public-selection-rail[data-placement="compact"] .public-selection-tools {
+  position: fixed;
+  top: calc(var(--header-height, 72px) + 60px);
+  right: 12px;
+  width: min(320px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--header-height, 72px) - 80px);
+  z-index: 80;
   overflow-y: auto;
-  margin: 0;
+}
+@media (pointer: coarse) {
+  .public-selection-tools button, .public-selection-trigger { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
