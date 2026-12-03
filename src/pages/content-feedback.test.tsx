@@ -100,7 +100,7 @@ it("renders filtered reviewer counts and rows from one response", async () => {
     api, session: {member: {user_id: "reviewer", role: "researcher"}, csrf_token: "csrf"},
   } as sessionModule.WorkbenchSessionState);
   const counts = [{value: "helpful", count: 1}];
-  const row = {id: "one", source: "report-version", updated: "2026-12-01", revision: 1, state: "active",
+  const row = {id: "one", source: "daily:2026-12-01@" + "a".repeat(64), updated: "2026-12-01", revision: 1, state: "active",
     rating: "helpful", reason: null, assessment: "pending"};
   const fetcher = vi.fn(async (path: string) => {
     if (path.endsWith("/access")) return Response.json({canReview: true});
@@ -115,8 +115,12 @@ it("renders filtered reviewer counts and rows from one response", async () => {
   render(<MemoryRouter initialEntries={["/feedback?view=review"]}><ContentFeedback /></MemoryRouter>);
   expect(await screen.findByText("共 1 条")).toBeTruthy();
   expect(screen.getByText("1 条记录")).toBeTruthy();
+  const countsPanel = document.querySelector(".feedback-counts");
+  expect(countsPanel?.textContent).toBe("有帮助1存在问题0");
+  expect(screen.getByText("日报 · 2026-12-01 · aaaaaaaa", {selector:"small"}).getAttribute("title")).toBe(row.source);
   fireEvent.change(screen.getByLabelText("评价筛选"), {target: {value: "problem"}});
   expect(await screen.findByText("共 0 条")).toBeTruthy();
   expect(screen.getByText("0 条记录")).toBeTruthy();
+  expect(screen.getByText("当前条件下暂无反馈。")).toBeTruthy();
   expect(fetcher.mock.calls.filter(([path]) => path.includes("/review/"))).toHaveLength(2);
 });

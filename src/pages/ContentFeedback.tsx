@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import type { WorkbenchApi } from "./workbench-api";
 import { EvaluationForm, reasonLabels } from "./SelectionFeedback";
-import { publicSelectionPath } from "./public-content-source";
+import { parseSourceIdentity, publicSelectionPath } from "./public-content-source";
 import type { FeedbackDetail, FeedbackPage, ReviewDetail, ReviewPage, ReviewGroups } from "./content-feedback-types";
 import "./content-feedback.css";
 
@@ -12,6 +12,24 @@ const labels: Record<string, string> = { helpful: "有帮助", problem: "存在�
   needs_evidence: "待补证", accepted: "已采纳", declined: "未采纳", ...reasonLabels };
 const name = (key: string | null) => key ? labels[key] || key : "未填写";
 const failure = (e: unknown) => e instanceof Error ? e.message : "请求失败，请重试。";
+
+function sourceLabel(identity: string) {
+  const source = parseSourceIdentity(identity);
+  return source ? `${source.kind === "daily" ? "日报" : "专题"} · ${source.id} · ${source.version.slice(0, 8)}` : identity;
+}
+
+function ReviewSummary({ page }: { page: ReviewPage }) {
+  const count = (rating: string) => page.groups.rating.find(group => group.value === rating)?.count ?? 0;
+  return <section className="feedback-card">
+    <header><h2>有效反馈统计</h2><span>共 {page.total} 条</span></header>
+    <dl className="feedback-counts">{["helpful", "problem"].map(rating =>
+      <div key={rating} data-rating={rating}><dt>{name(rating)}</dt><dd>{count(rating)}</dd></div>)}</dl>
+    <div className="feedback-groups">{(Object.keys(groupTitles) as (keyof ReviewGroups)[]).map(key =>
+      <details key={key}><summary>{groupTitles[key]}</summary><ul>{page.groups[key].map(group =>
+        <li key={group.value ?? ""}><span title={group.value ?? undefined}>{key === "source" && group.value ? sourceLabel(group.value) : name(group.value)}</span>
+          <strong>{group.count}</strong></li>)}</ul>{page.groups[key].length === 0 && <p>暂无记录</p>}</details>)}</div>
+  </section>;
+}
 
 function ReviewForm({ apply }: { apply: (status: string, result: string, internal: string) => Promise<void> }) {
   const [status, setStatus] = useState("needs_evidence"), [result, setResult] = useState(""), [internal, setInternal] = useState("");
@@ -87,12 +105,12 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
   }
   return <section className="feedback-workspace">
     <h1>{review ? "反馈审核" : "我的反馈"}</h1>
-    <nav><button onClick={() => navigate(false)}>我的反馈</button>{allowed && <button onClick={() => navigate(true)}>反馈审核</button>}
-      <button onClick={() => setRefresh(v => v + 1)}>刷新</button></nav>
+    <nav aria-label="反馈视图"><button aria-current={!review ? "page" : undefined} onClick={() => navigate(false)}>我的反馈</button>{allowed && <button aria-current={review ? "page" : undefined} onClick={() => navigate(true)}>反馈审核</button>}
+      <button className="feedback-refresh" onClick={() => setRefresh(v => v + 1)}>刷新</button></nav>
     {error && <p role="alert">{error}</p>}
-    {!id && <label>评价筛选<select value={rating} onChange={e => {setRating(e.target.value); setOffset(0);}}>
-      <option value="">全部</option><option value="helpful">有帮助</option><option value="problem">存在问题</option></select></label>}
-    {!id && <details><summary>更多筛选</summary><form className="feedback-form" onSubmit={e => {
+    {!id && <div className="feedback-filters"><label>评价筛选<select value={rating} onChange={e => {setRating(e.target.value); setOffset(0);}}>
+      <option value="">全部</option><option value="helpful">有帮助</option><option value="problem">存在问题</option></select></label>
+    <details><summary>更多筛选</summary><form className="feedback-form" onSubmit={e => {
       e.preventDefault(); const values = new FormData(e.currentTarget);
       setCriteria({source: String(values.get("source") || "").trim(), reason: String(values.get("reason") || ""),
         status: String(values.get("status") || ""), since: String(values.get("since") || ""), through: String(values.get("through") || "")});
@@ -104,18 +122,23 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
         {["pending", "needs_evidence", "accepted", "declined"].map(x => <option key={x} value={x}>{name(x)}</option>)}</select></label>
       <label>提交起日（UTC）<input name="since" type="date" defaultValue={criteria.since} /></label>
       <label>提交止日（UTC）<input name="through" type="date" defaultValue={criteria.through} /></label>
-      <button>应用筛选</button></form></details>}
-    {!id && review && page && "groups" in page && <section><h2>有效反馈统计</h2><p>共 {page.total} 条</p>{(Object.keys(groupTitles) as (keyof ReviewGroups)[]).map(key =>
-      <details key={key}><summary>{groupTitles[key]}</summary><ul>{page.groups[key].map(row => <li key={row.value || ""}>{name(row.value)} · {row.count}</li>)}</ul></details>)}</section>}
-    {!id && page && <section><p>{page.total} 条记录</p><ul>{page.items.map(row => <li key={row.id}>
-      <button onClick={() => navigate(review, row.id)}>{name(row.rating)} · {row.state === "withdrawn" ? "已撤回" : name(row.assessment)}</button>
-      <span>{row.source} · {new Date(row.updated).toLocaleString()}</span></li>)}</ul>
+      <button>应用筛选</button></form></details></div>}
+    {!id && review && page && "groups" in page && <ReviewSummary page={page} />}
+    {!id && page && <section className="feedback-card"><header><h2>{review ? "审核队列" : "提交记录"}</h2><span>{page.total} 条记录</span></header>
+      {page.total === 0 && <p>当前条件下暂无反馈。</p>}
+      <ul className="feedback-rows">{page.items.map(row => <li key={row.id}>
+        <button className="feedback-row" onClick={() => navigate(review, row.id)}>
+          <span className="feedback-description"><strong>{row.reason ? name(row.reason) : name(row.rating)}</strong>
+            <small title={row.source}>{sourceLabel(row.source)}</small></span>
+          <span className="feedback-status">{row.state === "withdrawn" ? "已撤回" : name(row.assessment)}</span>
+          <time dateTime={row.updated}>{new Date(row.updated).toLocaleString()}</time>
+          <span aria-hidden="true">›</span></button></li>)}</ul>
       {offset > 0 && <button onClick={() => setOffset(Math.max(0, offset - 25))}>上一页</button>}
       {offset + page.items.length < page.total && <button onClick={() => setOffset(offset + 25)}>下一页</button>}</section>}
-    {id && detail && detail.id === id && <article key={detail.id + ":" + detail.revision}>
+    {id && detail && detail.id === id && <article className="feedback-card feedback-detail" key={detail.id + ":" + detail.revision}>
       <p>{detail.state === "withdrawn" ? "已撤回" : "已提交"} · 版本 {detail.revision} · {new Date(detail.created).toLocaleString()}</p>
       <blockquote>{detail.snapshot.highlightText}</blockquote><Link to={publicSelectionPath(detail.snapshot.target)}>定位固定版本原文</Link>
-      <p>{detail.snapshot.target.dailyReportId}</p><p>{name(detail.rating)} · {name(detail.reason)}</p>{detail.note && <p>{detail.note}</p>}
+      <details><summary>来源版本 · {sourceLabel(detail.snapshot.target.dailyReportId)}</summary><code>{detail.snapshot.target.dailyReportId}</code></details><p>{name(detail.rating)} · {name(detail.reason)}</p>{detail.note && <p>{detail.note}</p>}
       <dl><dt>意见评估</dt><dd>{name(detail.assessment)} {detail.result}</dd><dt>历史内容修订</dt><dd>{detail.historicalCorrection || "暂无修订记录"}</dd>
       <dt>未来生成改进</dt><dd>{detail.generationChange || "暂无改进记录"}</dd></dl>
       {review && "internalNote" in detail && detail.internalNote && <p>内部备注 · {detail.internalNote}</p>}
