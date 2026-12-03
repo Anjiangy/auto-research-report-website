@@ -1,5 +1,6 @@
 import PublicContentSelection from "./PublicContentSelection";
-import { projectTopic } from "./public-content-source";
+import PublicNotesDrawer from "./PublicNotesDrawer";
+import { projectTopic, type PublicSelection } from "./public-content-source";
 import { ArrowRight, ArrowUpRight, BookOpen, Download, FileText, GitPullRequest, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -279,6 +280,7 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
   const mode = read === "full" || (!embedded && read !== "brief") ? "full" : "brief";
   const [analysisOpen, setAnalysisOpen] = useState(mode === "full");
   const [historyRequested, setHistoryRequested] = useState(false);
+  const [noteSelection, setNoteSelection] = useState<PublicSelection | null>(null);
   useEffect(() => {
     if (mode === "full") setAnalysisOpen(true);
   }, [mode]);
@@ -337,7 +339,8 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
     <button type="button" aria-pressed={mode === "brief"} onClick={() => changeMode("brief")}><Sparkles size={14} aria-hidden="true" />快速阅读</button>
   </div>;
   const body = (
-    <PublicContentSelection source={{ kind: "topic", id: topic.id, version: report.version }} blocks={projection}>
+    <PublicContentSelection source={{ kind: "topic", id: topic.id, version: report.version }} blocks={projection}
+      onAddNote={setNoteSelection}>
     <div className="survey-layout"><nav className="survey-toc" aria-label="专题报告目录"><span>本报告</span>{toc.map((part, index) => <ReportJump key={part.id} id={part.id} aria-current={query.get("part") === part.id ? "location" : undefined}><small>{String(index + 1).padStart(2, "0")}</small>{part.title}</ReportJump>)}<div className="survey-toc-note">可按研究问题阅读，引用编号可定位到对应来源。</div></nav><article id="survey-paper" tabIndex={-1} className="survey-paper" aria-label="动态报告正文">
       {embedded && <h2>{report.title}</h2>}
       <section id="survey-abstract" tabIndex={-1} className="survey-abstract">
@@ -426,6 +429,8 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
       {!embedded && <details id="survey-appendix" tabIndex={-1} className="survey-details survey-appendix"><summary><span>取材证据附录</span><small>{topic.entries.length} 项归档线索 · 可筛选并回溯日报</small></summary><p className="survey-muted">关键词归类用于发现线索，部分条目可能仅间接相关；报告采用的证据以参考文献和正文引用为准。归档覆盖 {topic.coverage.firstDay} 至 {topic.coverage.lastDay}。</p><EvidenceList entries={topic.entries} labels={topic.labels} /></details>}
       <ReportJump id="survey-top">返回报告开头 ↑</ReportJump><footer className="survey-footer">专题报告是研究交付物。可供下游团队引用、评估与继续研究；研究结论随新证据修订。</footer>
     </article></div>
+    <PublicNotesDrawer source={{ kind: "topic", id: topic.id, version: report.version }} selection={noteSelection}
+      onSelectionHandled={() => setNoteSelection(null)} />
     </PublicContentSelection>
   );
   const previousRevision = readingSurvey(topic)?.update.previousRevision;

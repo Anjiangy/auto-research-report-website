@@ -46,9 +46,11 @@ export interface PublicContentSelectionProps {
   /** Internal extension points for the three feature groups; never persisted here. */
   onSelectionChange?: (selection: PublicSelection | null) => void;
   onVerifiedSelection?: (selection: PublicSelection) => void;
+  /** Opens the public notes drawer with this capture; the selection stays displayed in the rail. */
+  onAddNote?: (selection: PublicSelection) => void;
 }
 
-export default function PublicContentSelection({ source, blocks, children, onSelectionChange, onVerifiedSelection }: PublicContentSelectionProps) {
+export default function PublicContentSelection({ source, blocks, children, onSelectionChange, onVerifiedSelection, onAddNote }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
   const anchor = query.get("selection");
@@ -67,8 +69,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     selection: PublicSelection | null; message: string; busy: boolean;
   } | null>(null);
   const generation = useRef(0);
-  const callbacks = useRef({ onSelectionChange, onVerifiedSelection });
-  callbacks.current = { onSelectionChange, onVerifiedSelection };
+  const callbacks = useRef({ onSelectionChange, onVerifiedSelection, onAddNote });
+  callbacks.current = { onSelectionChange, onVerifiedSelection, onAddNote };
   const workbenchEnabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const previewOnly = !workbenchEnabled && import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true";
   const enabled = workbenchEnabled || previewOnly;
@@ -199,6 +201,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         <div className="public-selection-footer">
           <div className="public-selection-actions" role="group" aria-label="选文操作">
             {toolsContent?.selection && <>
+              <button type="button" disabled={previewOnly || !panelOpen || busy || !callbacks.current.onAddNote}
+                onClick={() => toolsContent?.selection && callbacks.current.onAddNote?.(toolsContent.selection)}>添加笔记</button>
               <button type="button" disabled={previewOnly || !panelOpen || busy} onClick={() => void verify()}>核验原文</button>
               <button type="button" aria-label="复制原文定位链接" disabled={!panelOpen} onClick={() => active && void copy(active.target)}>复制定位</button>
             </>}
