@@ -1,6 +1,16 @@
 # 内容反馈交接与实现顺序
 
-本分支以 `KazzeMaru/auto-research-report-website@63abe543` 为基线，个人分支推送到 WMASTER123，PR 目标为 KazzeMaru 的 main。以下为反馈组的接口提案和验收依据。已核对网站及生成端主线源码，尚未进行生产联调。
+本分支以 `KazzeMaru/auto-research-report-website@63abe543` 为基线。[团队 PR #7](https://github.com/KazzeMaru/auto-research-report-website/pull/7) 包含公开反馈的工作台界面、本人和审核 API、SQLite 存储及测试。核查结果已在 [issue #6](https://github.com/KazzeMaru/auto-research-report-website/issues/6#issuecomment-7377695375) 交接。周期批次、生成侧候选评测和实际发布属于后续交付。
+
+## 工作台联调
+
+反馈 router 与公共原文核验器通过工作台 schema v4 的启动路径挂载。后端复用同一份版本化网页数据或 live 报告清单。测试域必须有可匹配的固定版本报告文件。工作台用 Node 22 构建，浏览器和 API 同源，公开 Pages 仅预览。
+
+审核名单由网站运维在私有配置中设置 `WORKBENCH_FEEDBACK_REVIEWER_IDS`，值为逗号分隔的**工作台内部 user_id**，修改后重新启动网站进程。默认名单为空。GitHub 名称只用于仓库协作，不能直接作为工作台授权标识。普通成员通过账号菜单的“我的反馈”打开列表，已指定的可写成员还能切换到“反馈审核”。筛选日期按 UTC 自然日计算，起止日均包含在内。
+
+备份时需同时覆盖 `quality-feedback/feedback.sqlite3` 和数据目录中的 `.quality-feedback-initialized`。已有标记但库丢失时，服务拒绝自动创建空库。历史备份恢复还须核对备份后的删除事实；上线前需由运维验证恢复演练。当前实现清除的是在线质量库的记录，备份保留策略由部署方管理。
+
+可在 Linux 工作台开发环境按公共选文契约中的命令安装依赖。针对本改动，可运行 `python -m pytest -c server/pyproject.toml server/tests/test_content_feedback.py` 和 `npx vitest run src/pages/content-feedback.test.tsx src/pages/public-content-source.test.tsx`。普通前端构建与正式工作台发布是两个步骤；正式生成工作台发布包时，[已有构建器](../../../scripts/build-workbench.mjs) 会校验 Git origin 与干净源码，团队 fork 的 PR 合并之后还需按原站发布流程部署。
 
 ## 代码复用核查
 
