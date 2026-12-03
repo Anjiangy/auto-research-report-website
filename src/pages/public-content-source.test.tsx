@@ -81,6 +81,7 @@ it("captures nested formatting, ignores controls, replays second occurrence, rej
 
 it("restores a pinned deep link and passes only server-verified text to feature callbacks", async () => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  vi.stubEnv("VITE_PUBLIC_SELECTION_PREVIEW", "true"); // The real workbench retains verification.
   const target = { dailyReportId: sourceIdentity(sources.topic), anchor: encodePublicAnchor("/abstract", 2, 3) };
   const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ target, highlightText: "😀", projectionVersion: golden.projectionVersion, artifactSha256: "c".repeat(64) }), { status: 200, headers: { "Content-Type": "application/json" } }));
   vi.stubGlobal("fetch", request);
@@ -165,13 +166,51 @@ it("topic body DOM matches every marked block, excluding the conclusion label", 
   }
   expect(container.querySelectorAll("[data-report-pointer]").length).toBe(blocks.topic.size);
 });
-it("static mirror only links to a clean pinned workbench page without API calls or original query", () => {
+it.each([undefined, "false", "enabled"])("static mirror with preview=%s remains disabled without API calls", preview => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "public");
+  vi.stubEnv("VITE_PUBLIC_SELECTION_PREVIEW", preview);
   vi.stubEnv("VITE_WORKBENCH_ORIGIN", "https://workbench.sage.org.ai");
   const request = vi.fn(); vi.stubGlobal("fetch", request);
   render(<MemoryRouter initialEntries={["/?token=secret&selection=malformed"]}><PublicContentSelection source={sources.topic} blocks={blocks.topic}><p>正文</p></PublicContentSelection></MemoryRouter>);
   const href = screen.getByRole("link").getAttribute("href")!;
   expect(href).toContain(topic.version); expect(href).not.toMatch(/secret|selection|token/);
+  expect(screen.queryByLabelText("原文选取")).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+it("public preview captures and replays pinned selections without sessions or verification requests", async () => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "public");
+  vi.stubEnv("VITE_PUBLIC_SELECTION_PREVIEW", "true");
+  const request = vi.fn(); vi.stubGlobal("fetch", request);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const changed = vi.fn(), verified = vi.fn();
+  const preview = (path: string) => render(<MemoryRouter initialEntries={[path]}>
+    <sessionModule.WorkbenchSessionProvider>
+      <PublicContentSelection source={sources.topic} blocks={blocks.topic} onSelectionChange={changed} onVerifiedSelection={verified}>
+        <p data-report-pointer="/abstract">摘要😀</p>
+      </PublicContentSelection>
+    </sessionModule.WorkbenchSessionProvider>
+  </MemoryRouter>);
+  const first = preview("/?token=discard");
+  const text = first.container.querySelector("p[data-report-pointer]")!.firstChild!;
+  select(text, 2, text, 4); fireEvent.pointerUp(text.parentElement!);
+  fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
+  expect(screen.getByLabelText("选取的原文").textContent).toBe("😀");
+  expect(screen.getByText(/选文预览：/)).toBeTruthy();
+  const verify = screen.getByRole("button", { name: "核验原文" }) as HTMLButtonElement;
+  expect(verify.disabled).toBe(true);
+  fireEvent.click(verify);
+  fireEvent.click(screen.getByRole("button", { name: "复制原文定位链接" }));
+  await screen.findByText("原文定位链接已复制");
+  const url = new URL(writeText.mock.calls[0][0]);
+  expect(url.hash).toContain(topic.version);
+  expect(url.search).toBe("");
+  first.unmount();
+  preview(url.hash.slice(1));
+  await screen.findByText("已定位到该版本的原文");
+  expect(window.getSelection()!.toString()).toBe("😀");
+  expect(changed.mock.lastCall![0].highlightText).toBe("😀");
+  expect(verified).not.toHaveBeenCalled();
   expect(request).not.toHaveBeenCalled();
 });
 it("a missing topic revision fails closed instead of showing the current report", async () => {
