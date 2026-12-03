@@ -12,7 +12,15 @@ async function verified(relative, expected) {
     throw Error("Public feedback hash mismatch: " + relative);
   return bytes;
 }
-for (const route of ["/", "/reports", "/topics", "/contributors", "/group-mods"]) {
+const required = ["/", "/reports", "/topics", "/contributors", "/group-mods"];
+const catalog = JSON.parse(await readFile(new URL("../word-reports/catalog.json", root), "utf8"));
+for (const [day, record] of Object.entries(catalog.days)) {
+  required.push("/reports/" + day);
+  for (const version of record.versions) required.push("/reports/" + day + "?version=" + version.sha256);
+}
+const topics = JSON.parse(await readFile(new URL("../word-reports/topics.json", root), "utf8"));
+for (const topic of topics.topics) required.push("/topics/" + topic.id);
+for (const route of required) {
   if (!Object.hasOwn(index, route)) throw Error("Missing public feedback view: " + route);
 }
 for (const version of new Set(Object.values(index))) {
