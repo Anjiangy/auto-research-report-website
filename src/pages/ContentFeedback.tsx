@@ -35,6 +35,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
   const [query, setQuery] = useSearchParams(), id = query.get("id"), review = query.get("view") === "review";
   const [allowed, setAllowed] = useState(false), [refresh, setRefresh] = useState(0);
   const [rating, setRating] = useState(""), [offset, setOffset] = useState(0);
+  const [criteria, setCriteria] = useState({ source: "", reason: "", status: "", since: "", through: "" });
   const [page, setPage] = useState<{ total: number; items: Row[] }>(), [detail, setDetail] = useState<Detail>();
   const [stats, setStats] = useState<Stats>(), [error, setError] = useState(""), [confirm, setConfirm] = useState(""), [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -49,6 +50,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
     setDetail(undefined); setPage(undefined); setError(""); setStats(undefined); setConfirm("");
     const args = new URLSearchParams({limit: "25", offset: String(offset)});
     if (rating) args.set("rating", rating);
+    for (const [key, value] of Object.entries(criteria)) if (value) args.set(key, value);
     async function read() {
       if (id) {
         const data = await api.feedback<Detail>(route + "/" + id, "GET", undefined, undefined, undefined, signal);
@@ -64,7 +66,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
     }
     read().catch(e => { if (!signal.aborted) setError(failure(e)); });
     return () => controller.abort();
-  }, [api, id, route, offset, rating, review, refresh]);
+  }, [api, id, route, offset, rating, criteria, review, refresh]);
   function navigate(reviewMode: boolean, nextId?: string) {
     const params = new URLSearchParams();
     if (reviewMode) params.set("view", "review");
@@ -91,6 +93,19 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
     {error && <p role="alert">{error}</p>}
     {!id && <label>评价筛选<select value={rating} onChange={e => {setRating(e.target.value); setOffset(0);}}>
       <option value="">全部</option><option value="helpful">有帮助</option><option value="problem">存在问题</option></select></label>}
+    {!id && <details><summary>更多筛选</summary><form className="feedback-form" onSubmit={e => {
+      e.preventDefault(); const values = new FormData(e.currentTarget);
+      setCriteria({source: String(values.get("source") || "").trim(), reason: String(values.get("reason") || ""),
+        status: String(values.get("status") || ""), since: String(values.get("since") || ""), through: String(values.get("through") || "")});
+      setOffset(0);
+    }}><label>固定版本来源 ID<input name="source" defaultValue={criteria.source} /></label>
+      <label>原因<select name="reason" defaultValue={criteria.reason}><option value="">全部</option>
+        {Object.entries(reasonLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label>评估状态<select name="status" defaultValue={criteria.status}><option value="">全部</option>
+        {["pending", "needs_evidence", "accepted", "declined"].map(x => <option key={x} value={x}>{name(x)}</option>)}</select></label>
+      <label>提交起日（UTC）<input name="since" type="date" defaultValue={criteria.since} /></label>
+      <label>提交止日（UTC）<input name="through" type="date" defaultValue={criteria.through} /></label>
+      <button>应用筛选</button></form></details>}
     {!id && stats && <section><h2>有效反馈统计</h2><p>共 {stats.total} 条</p>{Object.entries({source: "来源与版本", rating: "评价", reason: "原因", status: "评估状态"}).map(([key, title]) =>
       <details key={key}><summary>{title}</summary><ul>{stats.groups[key].map(row => <li key={row.value || ""}>{name(row.value)} · {row.count}</li>)}</ul></details>)}</section>}
     {!id && page && <section><p>{page.total} 条记录</p><ul>{page.items.map(row => <li key={row.id}>

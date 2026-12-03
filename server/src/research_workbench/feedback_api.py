@@ -1,5 +1,6 @@
 """Owner and reviewer routes for public-source quality feedback."""
 
+from datetime import date, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -84,8 +85,19 @@ def build_feedback_router(store, resolver, reviewer_ids):
         rating: str | None = None,
         reason: str | None = None,
         status: str | None = None,
+        since: date | None = None,
+        through: date | None = None,
     ):
-        return dict(source=source, rating=rating, reason=reason, status=status)
+        if (since and through and since > through) or through == date.max:
+            raise reject(422, "invalid_period")
+        return dict(
+            source=source,
+            rating=rating,
+            reason=reason,
+            status=status,
+            since=since.isoformat() if since else None,
+            until=(through + timedelta(days=1)).isoformat() if through else None,
+        )
 
     def page(
         limit: Annotated[int, Query(ge=1, le=100)] = 25, offset: Annotated[int, Query(ge=0)] = 0

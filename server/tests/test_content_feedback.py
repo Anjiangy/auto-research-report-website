@@ -66,6 +66,8 @@ def test_session_scope_and_feedback_lifecycle(api, sealed, tmp_path):
     assert api.request("GET", detail, owner=harness.OTHER).status_code == 404
     assert api.request("GET", BASE + "/review/items", owner=harness.ADMIN).status_code == 403
     assert api.request("GET", BASE + "/review/stats").json()["total"] == 1
+    assert api.request("GET", BASE + "/review/stats?through=2000-01-01").json()["total"] == 0
+    assert api.request("GET", BASE + "/review/items?reason=other").json()["total"] == 1
     assessment = {
         "expectedRevision": 1,
         "status": "accepted",
@@ -124,3 +126,14 @@ def test_duplicate_and_concurrent_edits_survive_restart(tmp_path, sealed):
     with ThreadPoolExecutor(2) as pool:
         assert set(pool.map(edit, ["first", "second"])) == {2, None}
     assert store.browse(owner="owner")["total"] == 1
+
+
+def test_missing_initialized_database_requires_recovery(tmp_path):
+    path = FeedbackStore(tmp_path).path
+    path.rename(path.with_suffix(".backup"))
+    try:
+        FeedbackStore(tmp_path)
+    except FileNotFoundError:
+        assert not path.exists()
+    else:
+        raise AssertionError("missing feedback database was silently recreated")

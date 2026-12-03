@@ -74,7 +74,9 @@ class FeedbackStore:
         if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode & 0o077:
             raise ValueError("feedback storage requires a private directory")
         self.path = folder / "feedback.sqlite3"
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        initialized = Path(data_dir) / ".quality-feedback-initialized"
+        flags = os.O_RDWR | os.O_NOFOLLOW
+        fd = os.open(self.path, flags if initialized.exists() else flags | os.O_CREAT, 0o600)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
@@ -82,7 +84,12 @@ class FeedbackStore:
         finally:
             os.close(fd)
         with closing(sqlite3.connect(self.path)) as db:
-            db.executescript(SCHEMA)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0 and not initialized.exists():
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+            elif version != 1:
+                raise ValueError("unsupported or incomplete feedback database")
+        initialized.touch(mode=0o600, exist_ok=True)
 
     @contextmanager
     def transaction(self, *, write=False):
@@ -111,6 +118,7 @@ class FeedbackStore:
         validate_evaluation(rating, reason, note)
         if not isinstance(key, str) or not 1 <= len(key) <= 128:
             raise FeedbackError(422, "invalid_key")
+        key = hashlib.sha256(key.encode()).hexdigest()
         digest = hashlib.sha256(encoded([target, quote, rating, reason, note]).encode()).hexdigest()
         with self.transaction() as db:
             prior = self._receipt(db, owner, key, digest)
@@ -249,6 +257,10 @@ class FeedbackStore:
         }
         for key, value in (filters or {}).items():
             if value is not None:
+                if key in {"since", "until"}:
+                    clauses.append("f.created>=?" if key == "since" else "f.created<?")
+                    args.append(value)
+                    continue
                 if key not in columns:
                     raise ValueError("unknown feedback filter")
                 clauses.append(columns[key] + "=?")
