@@ -62,3 +62,5 @@
 .cp-measured { margin-block:1.25rem; }
 .cp-measured > h4 { font-size:1.1rem; }
 .cp-measured .cp-batch-chart h4 { color:inherit; }
+.cp-measured details.cp-fold-spaced > p:first-of-type { margin-top:1.1em; }
+.cp-measured details.cp-fold-spaced + details { margin-top:1.1em; }
