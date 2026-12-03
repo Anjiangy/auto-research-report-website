@@ -98,6 +98,7 @@ it("restores a pinned deep link and passes only server-verified text to feature 
   await screen.findByText("已定位到该版本的原文");
   expect(window.getSelection()!.toString()).toBe("😀");
   expect(verified).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
   fireEvent.click(screen.getByRole("button", { name: "核验原文" }));
   await waitFor(() => expect(verified).toHaveBeenCalledOnce());
   expect(verified.mock.calls[0][0].highlightText).toBe("😀");
@@ -107,6 +108,34 @@ it("restores a pinned deep link and passes only server-verified text to feature 
   expect(changed.mock.lastCall![0].highlightText).toBe("摘");
   act(() => clearListeners.forEach(clear => clear()));
   expect(screen.queryByRole("complementary")).toBeNull();
+  expect(changed.mock.lastCall![0]).toBeNull();
+});
+
+it("keeps compact selections reachable, preserves them on collapse, and clears them on cancel", async () => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  const changed = vi.fn();
+  const { container } = render(<MemoryRouter>
+    <PublicContentSelection source={sources.topic} blocks={blocks.topic} onSelectionChange={changed}>
+      <p data-report-pointer="/abstract">摘要😀</p>
+    </PublicContentSelection>
+  </MemoryRouter>);
+  const text = container.querySelector("p[data-report-pointer]")!.firstChild!;
+  select(text, 0, text, 2); fireEvent.pointerUp(text.parentElement!);
+  const trigger = screen.getByRole("button", { name: "展开选文面板" });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("complementary")).toBeNull();
+  fireEvent.click(trigger);
+  const excerpt = screen.getByLabelText("选取的原文");
+  expect(excerpt.textContent).toBe("摘要");
+  expect(document.activeElement).toBe(excerpt);
+  fireEvent.keyUp(excerpt, { key: "Escape" });
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(changed.mock.lastCall![0].highlightText).toBe("摘要");
+  fireEvent.click(trigger);
+  expect(screen.getByLabelText("选取的原文").textContent).toBe("摘要");
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("button", { name: "展开选文面板" })).toBeNull();
   expect(changed.mock.lastCall![0]).toBeNull();
 });
 
