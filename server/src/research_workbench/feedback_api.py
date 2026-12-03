@@ -127,6 +127,13 @@ def build_feedback_router(store, resolver, reviewer_ids):
             resolver,
         )
 
+    @router.get("/receipt")
+    def receipt(
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=128)],
+        member=Depends(require_member),
+    ):
+        return guarded(store.receipt, member.user_id, idempotency_key)
+
     @router.get("/items")
     def mine(member=Depends(require_member), selected=Depends(filters), pagination=Depends(page)):
         return store.browse(owner=member.user_id, filters=selected, **pagination)
@@ -159,7 +166,7 @@ def build_feedback_router(store, resolver, reviewer_ids):
 
     @router.get("/review/items")
     def queue(member=Depends(reviewer), selected=Depends(filters), pagination=Depends(page)):
-        return store.browse(reviewer=True, filters=selected, **pagination)
+        return store.browse(reviewer=True, filters=selected, include_groups=True, **pagination)
 
     @router.get("/review/stats")
     def stats(member=Depends(reviewer), selected=Depends(filters)):

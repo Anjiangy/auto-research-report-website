@@ -1,6 +1,6 @@
 # 公开内容反馈开发计划与进展
 
-维护人：WMASTER123。更新日期：2026-12-03。审查的功能版本为 `3d2b752`。本页用于决定下一步做什么、谁接手、什么结果算完成。部署参数与原文定位规则分别见[联调说明](README.md)和[公共选文契约](../public-content-selection/README.md)。
+维护人：WMASTER123。更新日期：2026-12-03。初审基线为 `3d2b752`，本轮已完成下表四项修复和复审。本页用于决定下一步做什么、谁接手、什么结果算完成。部署参数与原文定位规则分别见[联调说明](README.md)和[公共选文契约](../public-content-selection/README.md)。
 
 ## 仓库与一次性交付方式
 
@@ -33,31 +33,32 @@
 | --- | --- | --- |
 | GET `/access` | 返回 `canReview` | 按返回值显示审核入口；实际授权在每个审核端点再次执行 |
 | POST `/items` | `Idempotency-Key` 请求头；JSON 含 `target.dailyReportId`、`target.anchor`、`highlightText`、`rating`、可选 `reason` 和 `note`。201 返回 `{id, revision: 1}` | 从选文回调取得固定版本坐标，按 Unicode 码点核验服务端原文。回执给出创建版本，当前状态从详情读取 |
+| GET `/receipt` | 请求头 `Idempotency-Key`，仅限本人。成功回执与创建一致 | 同一标签页重新选择原选区后先查回执；404 用原键重试，410 显示已删除 |
 | GET `/items`、GET `/items/{id}` | 列表返回 `{total,items}`。详情返回可信 `snapshot`、评价、反馈版本、生命周期、评估和对外结论 | 列表摘要与详情各有字段集合。跳转用 `publicSelectionPath(snapshot.target)`。固定版本不可用时仍应保留已存记录的管理入口 |
 | PATCH `/items/{id}` | `expectedRevision` 加新的评价、原因、说明，返回新修订号与状态 | 原文目标固定；编辑时再次校验可信快照。版本冲突提示刷新，保留用户尚未提交的输入 |
 | POST `/items/{id}/withdraw`、DELETE `/items/{id}?expectedRevision=N` | 撤回的预期修订号在 JSON 正文中；删除的在查询参数中。删除成功为 204 | 两个操作分别确认；来源文件失效时仍可执行。过期 revision 返回 409 |
-| GET `/review/items`、GET `/review/items/{id}`、GET `/review/stats` | 队列只含有效记录，审核详情另含内部字段。统计返回 `total` 和按 `source/rating/reason/status` 分组的数量 | 队列与统计共用筛选语义。普通用户响应不得包含内部备注 |
+| GET `/review/items`、GET `/review/items/{id}`、GET `/review/stats` | 队列返回 `items,total,groups`，审核详情另含内部字段。独立统计接口继续返回 `total,groups` | 同一列表响应内的明细和统计共享读事务。普通用户响应不得包含内部备注 |
 | POST `/review/items/{id}/decisions` | `expectedRevision`、`expectedDecisionVersion`、`status`、`result`、可选 `internalNote` | 区分审核结论版本与反馈修订号。结论包括待补证、已采纳、未采纳；旧审核版本应拒绝覆盖 |
 
 评价枚举为 `helpful/problem`。正向原因为 `clear/well_supported`，负向为 `factual_error/missing_condition/citation_mismatch/hard_to_follow/other`。说明上限 4000 字符，原文摘录上限 20000 字符；请求体另按字节限制。列表支持 `source,rating,reason,status,since,through,limit,offset`，页长默认 25、上限 100。日期按提交时间的 UTC 自然日筛选，首末日均包含。处理 401 登录失效、403 无权限、404 不可见或来源不可用、409 版本或幂等冲突、410 已删除创建请求重放、413 超限、422 输入或原文不符，以及网络异常。服务端代码为现行字段的依据。[API](../../../server/src/research_workbench/feedback_api.py) · [前端客户端](../../../src/pages/workbench-api.ts)
 
 ## 统计、同步与存储
 
-- 独立 SQLite 位于 `WORKBENCH_DATA_DIR/quality-feedback/feedback.sqlite3`。现有四表分别是 `feedback`（当前态和快照）、`versions`（每次修订的评价）、`decisions`（按修订记录的审核结论）、`creation_receipts`（创建幂等回执）。数据库运行在工作台私有目录。个人、审核两端均读取这一份数据。
+- 独立 SQLite 位于 `WORKBENCH_DATA_DIR/quality-feedback/feedback.sqlite3`。业务四表分别是 `feedback`（当前态和快照）、`versions`（每次修订的评价）、`decisions`（按修订记录的审核结论）、`creation_receipts`（创建幂等回执）。v2 新增恢复游标并绑定独立撤销日志。个人、审核两端均读取这一份数据。
 - 创建在一个事务中写入当前态、首版评价及回执。网络超时后以同键、同内容重试。同一账号同键异内容报冲突。更新使用预期 revision，编辑后旧审核结论仍绑定旧 revision。撤回或删除会让原批次引用失效。在线删除事务清除关联内容并使旧创建请求无法恢复该条。
 - 审核统计以活动反馈 ID 为单位，修订次数、点击次数和幂等重试均不增加条数。本人历史包含撤回项。第二阶段另存归并后的问题 ID，例如三个人反馈同一句话的同一错误，应能同时说明“3 条反馈、1 个问题”。
 - 批次应冻结 `(feedbackId, revision)` 并保留证据来源。分析开始和批准发布前均复核材料有效性、来源版本和生成基线。批次任务和发布回执采用可重试的稳定标识。过期、删除或撤回材料不得被旧任务重新写回。派生工件的清理、旧备份恢复及回滚演练列入后续验收。[存储实现](../../../server/src/research_workbench/feedback_store.py)
 
-## 本轮审查发现
+## 本轮审查与修复结果
 
-| 优先级 | 发现与证据 | 修复方向及通过标准 |
+| 初审发现 | 已完成的修复 | 复审与回归证据 |
 | --- | --- | --- |
-| 发布前 | 完整的旧质量库及初始化标记可以重新打开。临时库实验中，备份后删除记录，再打开旧备份，原 revision 又被识别为有效。初始化标记只覆盖“已初始化但库丢失” | 和运维确定删除事实、备份保留和恢复点的管理。恢复到隔离目录，先重放较新的撤回与删除，再允许查询、导出或审核；以删除前备份演练，结果须读不到被删正文且旧请求不能恢复记录 |
-| 联调前 | 审核页依次请求列表和统计。两次读之间撤回时，临时库实验得到列表总数 1、统计总数 0，每次读取单独成立，组合展示不一致 | 将同屏所需的队列与汇总放入同一个读事务返回，或用共同快照版本检测后统一重取。用并发撤回和新提交验收明细与汇总 |
-| 联调前 | TypeScript 列表 `Row` 继承含 `note` 的评价类型，但列表 SQL 只返回摘要；详情类型又继承 `Row.source`，实际来源在 `snapshot.target` 中。现有界面碰巧没有读取这两个缺失字段 | 区分摘要、本人详情、审核详情三类 DTO，给真实 API 响应增加契约测试，让界面及跨组调用只依赖真实字段 |
-| 浏览器验收前 | 幂等键由选文组件挂载时生成。同一挂载内重试可复用；请求写入成功但回执丢失、用户刷新或重开面板后会生成新键 | 明确“继续上次提交”和“再次评价”两种操作。用服务端回执查询或无正文的短期 pending 标识恢复不确定结果，同时验证账号切换后互不串用 |
+| 恢复旧质量库与标记，已删除的 revision 重新有效 | v2 绑定独立撤销日志，在恢复时回放较新的删除和撤回，核对完毕后才提供查询。删除同时写入防重放事实 | 分别恢复创建前、删除前的完整数据目录，保留项可读，被删项返回 404，旧创建键返回 410；撤回保留本人历史。还覆盖写入中途失败、日志缺失、日志落后、其他部署日志和缺少最后编辑的备份 |
+| 审核页先取明细再取统计，可能分别显示 1 和 0 | 同屏的分页明细、总数与四组统计由一次请求、一个 SQLite 读事务产生 | 在读事务执行分组查询时让另一连接创建或撤回。当前响应的明细与统计一致，下次请求看到变化；前端切换筛选后只发一次审核查询 |
+| 列表类型错误地要求 note，详情类型错误地要求 source | 分别声明摘要、本人详情和审核详情，详情从 snapshot.target 定位来源 | 使用真实 HTTP 响应对照三类字段集合、嵌套快照及审核私有字段，工作台构建检查调用处类型 |
+| 写入成功但丢失响应时，刷新会再次创建 | 发请求前保存按账号与固定选区隔离的键，重新打开时查本人回执，显式“再次评价”才开启新提交 | 真实登录、同源 HTTP、SQLite 与 React 表单联合测试在 201 后丢弃回执，重挂载只发 GET，数据库只增加 1 条；换账号无原回执，明确再次评价才增加第 2 条。另测首发未到服务端、410 和浏览器存储不可写 |
 
-前两项使用了独立临时 SQLite，未读取业务数据库。数据类型及组件生命周期为源码审查结论。上述改进均纳入下一轮个人集成，进入团队交付前回填修复提交及复测结果。[审核页](../../../src/pages/ContentFeedback.tsx) · [反馈表单](../../../src/pages/SelectionFeedback.tsx)
+复审核对了权限、事务边界、v1 迁移、备份早于创建或编辑的情况，以及旧回执和旧审核修订的处理。实际运维需保有独立、最新的撤销日志，历史离线备份的保留和清理须纳入部署策略。[部署与恢复步骤](README.md) · [后端回归](../../../server/tests/test_content_feedback.py) · [工作台 HTTP 联调](../../../src/pages/workbench-phase2c-fullstack-e2e.test.tsx)
 
 ## 页面设计与代码规范
 
@@ -70,7 +71,7 @@
 | 顺序与状态 | 主责 / 协作 | 完成条件 |
 | --- | --- | --- |
 | 1. 已有首版 | 反馈组 | 已完成选文提交、本人操作与指定账号审核，保留原六次提交和团队核查记录 |
-| 2. 个人分支修正与测试 | 反馈组 / 网站后端 | 解决审查表的同步、DTO、跨刷新重试问题；形成可执行的恢复方案。新增精确回归测试，复用已有选文 golden 样例 |
+| 2. 已完成个人仓库修正与测试 | 反馈组 / 网站后端 | 四项复审及自动回归见上表；运维恢复步骤已交接，部署环境演练列入下一步 |
 | 3. 三账号工作台联调 | 反馈组 / 选文、笔记、运维 | 用普通成员、另一普通成员、指定审核员走完真实浏览器流程；另测 viewer 和未指定管理员。记录提交号、构建模式、结果与截图。笔记组确认私人报告入口文案与保存去向；向 AI 组交付本人只读示例 |
 | 4. 周期分析与发布门禁 | 反馈组 / 内容审核、生成端维护人 | 第一阶段数据稳定后确定每周或每两周节奏、证据获取方式及审批人。按有效修订冻结批次、去重、对照原始证据、人工复核、形成候选。独立 holdout 通过且 `passed_thresholds=true`、来源与 producer-lock 匹配、材料仍有效、人工批准和回滚点就绪，才能记录发布。实际结果由回执回写 |
 | 5. 一次性团队交付 | WMASTER123 / KazzeMaru | 在个人仓库整理最终差异，排除个人专题与无关格式改动，核查与团队最新基线的兼容性。集中更新已有草稿或交付单一最终 PR，附接口说明、权限矩阵、测试记录、已知限制与回滚方法 |
@@ -85,7 +86,28 @@
 
 ### 验证记录
 
-2026-12-03 在功能基线 `3d2b752` 重新运行：后端反馈及原文 32 项通过，前端反馈、选文、导航及账号菜单 134 项通过，反馈 Python 模块和测试通过 Ruff。后端测试有一条 TestClient 依赖弃用提示。此前 `77d8b3f` 的 Linux 回归为网站独立后端 3335 项、前端 Vitest 2097 项通过，另有两组 Node 测试 70 和 20 项通过，工作台模式构建通过。上述数字各有对应版本。尚待补录真实部署、多账号浏览器验收、备份恢复演练和周期处理测试。
+2026-12-03 在功能基线 `3d2b752` 重新运行：后端反馈及原文 32 项通过，前端反馈、选文、导航及账号菜单 134 项通过，反馈 Python 模块和测试通过 Ruff。后端测试有一条 TestClient 依赖弃用提示。此前 `77d8b3f` 的 Linux 回归为网站独立后端 3335 项、前端 Vitest 2097 项通过，另有两组 Node 测试 70 和 20 项通过，工作台模式构建通过。上述数字各有对应版本。该基线的未决项以本轮复审和下方最新验证记录为准。
+
+本轮验证于 2026-12-03 在独立 Linux 工作目录完成，使用 Node 22、Python 3.12、网站锁定依赖以及临时工作台账号和数据库。对应个人 main 提交题为 `Fix feedback recovery, review snapshots, and refresh retries`。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 网站独立后端 | pytest **3344 项通过**，含反馈模块 12 项。四个 worker 各报告一次 TestClient 依赖弃用提示。按网站独立 CI 范围排除另需固定生成程序和独立引擎环境的 `test_site_engine_integration.py` |
+| 前端与脚本 | Vitest **68 个文件、2102 项通过**；Node 两组分别 **70/70、20/20**。真实 HTTP 用例包含本地登录、丢弃成功回执、重挂载后的 GET、另一个账号及显式再次评价 |
+| 构建及静态检查 | `VITE_WORKBENCH_MODE=enabled npm run build` 通过，含 TypeScript 类型检查；Vite 提示部分压缩后分块超过 500 kB。Ruff 检查及格式校验通过 |
+| 恢复说明 | 从 README 提取并运行 v1 离线迁移、v2 备份回放两条命令，在临时目录恢复后再次确认被删除的 revision 已失效 |
+
+复跑完整网站验收：
+
+```sh
+python -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py -n 4 --dist=loadfile --max-worker-restart=0 -W error::ResourceWarning
+ruff check server/src server/tests
+ruff format --check server/src server/tests
+npm test -- --maxWorkers=3
+VITE_WORKBENCH_MODE=enabled npm run build
+```
+
+下一步是部署域的普通成员、另一成员和指定审核员真实浏览器联调，以及在运维备份存储上按交接文档演练恢复。周期分析与发布门禁仍在阶段 4。团队草稿在最终集中交付时更新。
 
 在仓库根目录可复跑针对性测试：
 

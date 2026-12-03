@@ -351,7 +351,7 @@ def create_app(
                         static, live_manager=lambda: live_reports
                     )
                     feedback_router = build_feedback_router(
-                        FeedbackStore(config.data_dir),
+                        FeedbackStore(config.data_dir, config.revocation_dir),
                         notes_router.service.public_source_resolver,
                         config.feedback_reviewer_ids,
                     )

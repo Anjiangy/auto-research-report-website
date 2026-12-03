@@ -10,7 +10,7 @@
 
 审核名单由网站运维在私有配置中设置 `WORKBENCH_FEEDBACK_REVIEWER_IDS`，值为逗号分隔的**工作台内部 user_id**，修改后重新启动网站进程。默认名单为空。GitHub 名称只用于仓库协作，不能直接作为工作台授权标识。普通成员通过账号菜单的“我的反馈”打开列表，已指定的可写成员还能切换到“反馈审核”。筛选日期按 UTC 自然日计算，起止日均包含在内。
 
-备份时需同时覆盖 `quality-feedback/feedback.sqlite3` 和数据目录中的 `.quality-feedback-initialized`。已有标记但库丢失时，服务拒绝自动创建空库。历史备份恢复还须核对备份后的删除事实；上线前需由运维验证恢复演练。当前实现清除的是在线质量库的记录，备份保留策略由部署方管理。
+质量库当前为 schema v2。首次安装、从首版升级和恢复备份的步骤见下方“质量库迁移与恢复”。
 
 可在 Linux 工作台开发环境按公共选文契约中的命令安装依赖。针对本改动，可运行 `python -m pytest -c server/pyproject.toml server/tests/test_content_feedback.py` 和 `npx vitest run src/pages/content-feedback.test.tsx src/pages/public-content-source.test.tsx`。普通前端构建与正式工作台发布是两个步骤；正式生成工作台发布包时，[已有构建器](../../../scripts/build-workbench.mjs) 会校验 Git origin 与干净源码，团队 fork 的 PR 合并之后还需按原站发布流程部署。
 
@@ -41,14 +41,55 @@
 | 同源入口 | 行为 |
 | --- | --- |
 | POST /api/feedback/v1/items | 登录成员提交 target、highlightText、评价、原因及说明。幂等键限定账号和操作。返回 id 与创建 revision；详情提供当前状态。 |
+| GET /api/feedback/v1/receipt | 登录后用请求头 `Idempotency-Key` 查询本人创建回执。200 返回 `{id, revision:1}`，404 表示尚无回执，410 表示该请求创建的反馈已删除。 |
 | GET /api/feedback/v1/items 与 GET /api/feedback/v1/items/{id} | 查询本人的列表或详情。支持有界分页、来源、时间、评价和状态筛选。返回可重放的固定版本定位及对外状态。 |
 | PATCH /api/feedback/v1/items/{id} | 携带 expectedRevision 修改评价、原因和说明。原文目标不可切换。 |
 | POST /api/feedback/v1/items/{id}/withdraw 与 DELETE /api/feedback/v1/items/{id} | 对指定 revision 撤回或删除。清除材料不依赖源站仍能读取该报告。 |
-| GET /api/feedback/v1/review/items 与 GET /api/feedback/v1/review/items/{id} | 经显式授权的审核人员分页读取有效公共反馈及审核资料。 |
+| GET /api/feedback/v1/review/items 与 GET /api/feedback/v1/review/items/{id} | 审核列表返回 `{items,total,groups}`，详情另含 `owner/internalNote/decisionVersion`。总数及四组统计覆盖全部命中反馈，分页只作用于 items。 |
 | GET /api/feedback/v1/review/stats | 在相同筛选和有效性口径下汇总。按反馈 ID 计条数，修改不重复计数。归并后的问题数待第二阶段引入问题实体后统计。 |
 | POST /api/feedback/v1/review/items/{id}/decisions | 记录审核人、时间、所针对的 revision、对外结论和可选内部备注。已撤回、已删除或版本过期的材料拒绝写入。 |
 
 所有写请求以现有会话取得身份，并按同源和 CSRF 规则验证。外部输入不得指定 owner、审核权限或发布状态。建议使用 401 表示未登录，403 表示角色或同源校验失败，404 隐藏他人记录或表示固定版本不可用，409 表示旧版本或幂等键冲突，413 表示请求超限，422 表示选区、原文或评价输入不合法。来源存储暂时不可用要与确定失效区分；现有 resolver 将部分读取错误统一映射为 source_unavailable，联调时需核对。
+
+## 刷新、重试与审核统计
+
+反馈面板在 POST 前把随机请求键写入当前标签页的 `sessionStorage`，按工作台账号、固定来源版本和选区位置隔离。重开面板或刷新后重新选择同一处，会先查询本人回执。已收到回执可跳到原记录；尚无回执时可重新填写并点“继续上次提交”，重试沿用原键。若旧请求仍在途中，数据库唯一约束合并两次创建，同键异内容返回 409，可再次核对回执。已确认收到或已删除后，点“再次评价这段内容”才开始另一条。存储不可写时表单提示原因并阻止发送。浏览器只保存定位信息和随机键，重新打开独立标签页、换设备或清除会话存储后，可在“我的反馈”核对记录。
+
+审核页每次加载或切换筛选只取一次审核列表。响应的 `total` 是各维度分别加总的结果，空原因计入 `value: null`。单独的 `GET /review/stats` 继续服务独立统计调用。详情在打开时重新读取当前修订；并发撤回后审核详情可返回 404。前端字段以[反馈类型](../../../src/pages/content-feedback-types.ts)为准，HTTP 契约回归分别校验列表、本人详情、审核详情及来源快照的真实字段。
+
+## 质量库迁移与恢复
+
+**部署目录。** 主库为 `$WORKBENCH_DATA_DIR/quality-feedback/feedback.sqlite3`，首次成功启动还会写入 `.quality-feedback-initialized`。撤回、删除与防重放事实单独保存在 `feedback-revocations.sqlite3`。若 `WORKBENCH_REVOCATION_DIR` 位于数据目录之外，反馈日志使用该目录。配置为空或位于数据目录内时，反馈日志默认使用数据目录旁的隐藏目录，例如 `/srv/workbench/data` 对应 `/srv/workbench/.data-feedback-revocations`。预先创建私有目录并授予服务账号读写权限（目录 0700、数据库 0600）。部署时应选用支持 SQLite 文件锁、持久同步与回滚日志的文件系统。现有工作台归档脚本按其自身清单备份，运维需将反馈主库和标记明确加入业务备份清单。
+
+**首次升级。** 新部署自动建 v2。已有 v1 需停止工作台，在确认当前在线主库包含最近的撤回与删除后，使用服务账号运行一次迁移。第二个参数使用实际的独立日志目录，服务重启时也要配置到同一目录。迁移从既有撤回记录及删除回执建立日志；迁移过程中若发现该处已有日志，程序拒绝覆盖。迁移后立即留存第一份 v2 业务备份。v1 副本缺少日志绑定和游标，保留作隔离诊断；上线恢复使用 v2 业务备份及独立日志。
+
+```sh
+python -m research_workbench.feedback_recovery --adopt-live-v1 "$WORKBENCH_DATA_DIR" "$CURRENT_FEEDBACK_REVOCATIONS"
+```
+
+**恢复演练。** 停止写入，在隔离目录还原质量库及初始化标记。另从部署的独立存储确认当前撤销日志所在路径和新鲜度。日志缺失或来自其他部署时服务拒绝读取。两份文件若同时回退到同一旧时点，库内凭据无法证明之后发生过删除，因此日志需独立保管并防止随业务备份回滚。原始离线备份的保留期限与访问权限由部署方执行。
+
+在已安装网站后端的环境中，以下命令检查指定文件并在隔离副本上回放。重放删除会清除主库中的快照、历次评价、审核记录，并恢复创建键的删除标记；重放撤回保留本人最后一次评价。若备份早于已撤回记录的最后一次修改，程序拒绝启动，须换用包含该修订的副本。更晚的删除可直接清理更早的备份。撤回与删除通过同一 SQLite 多库事务提交，任一部分失败时两边一起回滚。
+
+```sh
+python - "$RESTORED_DATA" "$CURRENT_FEEDBACK_REVOCATIONS" <<'PY'
+import sys
+from pathlib import Path
+from research_workbench.feedback_store import FeedbackStore
+
+data, authority = (Path(value).resolve(strict=True) for value in sys.argv[1:])
+for required in (data / ".quality-feedback-initialized", data / "quality-feedback/feedback.sqlite3",
+                 authority / "feedback-revocations.sqlite3"):
+    if not required.is_file():
+        raise SystemExit(f"Missing recovery input: {required}")
+if authority.is_relative_to(data):
+    raise SystemExit("Supply the independent current revocation directory")
+FeedbackStore(data, authority)
+print("Feedback revocation replay complete")
+PY
+```
+
+回放成功后，在隔离工作台核对保留项、撤回项的本人历史、审核队列与统计、已删详情 404 及旧请求 410，再切换服务。按恢复点管理其他活动反馈和普通修改的数据丢失窗口；撤销日志只记录撤回和删除。实际部署的目录和备份策略仍需现场演练。[恢复实现](../../../server/src/research_workbench/feedback_recovery.py) · [回归测试](../../../server/tests/test_content_feedback.py)
 
 ## 一致性与验收顺序
 

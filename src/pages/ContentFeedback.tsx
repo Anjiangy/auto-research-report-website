@@ -2,14 +2,12 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import type { WorkbenchApi } from "./workbench-api";
-import { EvaluationForm, reasonLabels, type Evaluation } from "./SelectionFeedback";
-import { publicSelectionPath, type PublicTarget } from "./public-content-source";
+import { EvaluationForm, reasonLabels } from "./SelectionFeedback";
+import { publicSelectionPath } from "./public-content-source";
+import type { FeedbackDetail, FeedbackPage, ReviewDetail, ReviewPage, ReviewGroups } from "./content-feedback-types";
 import "./content-feedback.css";
 
-type Row = Evaluation & { id: string; revision: number; updated: string; source: string; state: string; assessment: string };
-type Detail = Row & { created: string; snapshot: { target: PublicTarget; highlightText: string };
-  internalNote?: string; decisionVersion?: number; result: string | null; historicalCorrection: string | null; generationChange: string | null };
-type Stats = { total: number; groups: Record<string, { value: string | null; count: number }[]> };
+const groupTitles: Record<keyof ReviewGroups, string> = {source: "来源与版本", rating: "评价", reason: "原因", status: "评估状态"};
 const labels: Record<string, string> = { helpful: "有帮助", problem: "存在问题", pending: "待评估",
   needs_evidence: "待补证", accepted: "已采纳", declined: "未采纳", ...reasonLabels };
 const name = (key: string | null) => key ? labels[key] || key : "未填写";
@@ -36,8 +34,8 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
   const [allowed, setAllowed] = useState(false), [refresh, setRefresh] = useState(0);
   const [rating, setRating] = useState(""), [offset, setOffset] = useState(0);
   const [criteria, setCriteria] = useState({ source: "", reason: "", status: "", since: "", through: "" });
-  const [page, setPage] = useState<{ total: number; items: Row[] }>(), [detail, setDetail] = useState<Detail>();
-  const [stats, setStats] = useState<Stats>(), [error, setError] = useState(""), [confirm, setConfirm] = useState(""), [busy, setBusy] = useState(false);
+  const [page, setPage] = useState<FeedbackPage | ReviewPage>(), [detail, setDetail] = useState<FeedbackDetail | ReviewDetail>();
+  const [error, setError] = useState(""), [confirm, setConfirm] = useState(""), [busy, setBusy] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     api.feedback<{canReview: boolean}>("access", "GET", undefined, undefined, undefined, controller.signal)
@@ -47,21 +45,22 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
   const route = review ? "review/items" : "items";
   useEffect(() => {
     const controller = new AbortController(), signal = controller.signal;
-    setDetail(undefined); setPage(undefined); setError(""); setStats(undefined); setConfirm("");
+    setDetail(undefined); setPage(undefined); setError(""); setConfirm("");
     const args = new URLSearchParams({limit: "25", offset: String(offset)});
     if (rating) args.set("rating", rating);
     for (const [key, value] of Object.entries(criteria)) if (value) args.set(key, value);
     async function read() {
       if (id) {
-        const data = await api.feedback<Detail>(route + "/" + id, "GET", undefined, undefined, undefined, signal);
+        const path = route + "/" + id;
+        const data = review
+          ? await api.feedback<ReviewDetail>(path, "GET", undefined, undefined, undefined, signal)
+          : await api.feedback<FeedbackDetail>(path, "GET", undefined, undefined, undefined, signal);
         if (!signal.aborted) setDetail(data);
       } else {
-        const data = await api.feedback<{total: number; items: Row[]}>(route, "GET", undefined, undefined, args, signal);
+        const data = review
+          ? await api.feedback<ReviewPage>(route, "GET", undefined, undefined, args, signal)
+          : await api.feedback<FeedbackPage>(route, "GET", undefined, undefined, args, signal);
         if (!signal.aborted) setPage(data);
-        if (review) {
-          const result = await api.feedback<Stats>("review/stats", "GET", undefined, undefined, args, signal);
-          if (!signal.aborted) setStats(result);
-        }
       }
     }
     read().catch(e => { if (!signal.aborted) setError(failure(e)); });
@@ -106,8 +105,8 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       <label>提交起日（UTC）<input name="since" type="date" defaultValue={criteria.since} /></label>
       <label>提交止日（UTC）<input name="through" type="date" defaultValue={criteria.through} /></label>
       <button>应用筛选</button></form></details>}
-    {!id && stats && <section><h2>有效反馈统计</h2><p>共 {stats.total} 条</p>{Object.entries({source: "来源与版本", rating: "评价", reason: "原因", status: "评估状态"}).map(([key, title]) =>
-      <details key={key}><summary>{title}</summary><ul>{stats.groups[key].map(row => <li key={row.value || ""}>{name(row.value)} · {row.count}</li>)}</ul></details>)}</section>}
+    {!id && review && page && "groups" in page && <section><h2>有效反馈统计</h2><p>共 {page.total} 条</p>{(Object.keys(groupTitles) as (keyof ReviewGroups)[]).map(key =>
+      <details key={key}><summary>{groupTitles[key]}</summary><ul>{page.groups[key].map(row => <li key={row.value || ""}>{name(row.value)} · {row.count}</li>)}</ul></details>)}</section>}
     {!id && page && <section><p>{page.total} 条记录</p><ul>{page.items.map(row => <li key={row.id}>
       <button onClick={() => navigate(review, row.id)}>{name(row.rating)} · {row.state === "withdrawn" ? "已撤回" : name(row.assessment)}</button>
       <span>{row.source} · {new Date(row.updated).toLocaleString()}</span></li>)}</ul>
@@ -119,8 +118,8 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       <p>{detail.snapshot.target.dailyReportId}</p><p>{name(detail.rating)} · {name(detail.reason)}</p>{detail.note && <p>{detail.note}</p>}
       <dl><dt>意见评估</dt><dd>{name(detail.assessment)} {detail.result}</dd><dt>历史内容修订</dt><dd>{detail.historicalCorrection || "暂无修订记录"}</dd>
       <dt>未来生成改进</dt><dd>{detail.generationChange || "暂无改进记录"}</dd></dl>
-      {review && detail.internalNote && <p>内部备注 · {detail.internalNote}</p>}
-      {review && allowed && <ReviewForm apply={async (status, result, internalNote) => {
+      {review && "internalNote" in detail && detail.internalNote && <p>内部备注 · {detail.internalNote}</p>}
+      {review && allowed && "decisionVersion" in detail && <ReviewForm apply={async (status, result, internalNote) => {
         await api.feedback(route + "/" + id + "/decisions", "POST", {expectedRevision: detail.revision, expectedDecisionVersion: detail.decisionVersion, status, result, internalNote});
         setRefresh(v => v + 1);
       }} />}

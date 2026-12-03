@@ -19,7 +19,9 @@ import uvicorn
 from test_agent_runtime_and_sse import FakeSystemOne
 from test_local_auth_and_migration import QuietDispatcher
 from test_notes_memory_and_rbac_api import OfflineGitHub, _build_baseline
+from test_public_content_source import GOLDEN
 from test_research_skill_and_outbox import CONFIG, World, report_data
+from test_static_cache_and_live_reports import web_build
 
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig
@@ -66,7 +68,15 @@ async def serve(root, version):
             db.execute("UPDATE wb_runtime_meta SET value=? WHERE key='origin'", (origin,))
             if version == 3:
                 db.executescript(WORKSPACE_SCHEMA)
-        config = WorkbenchConfig(origin, root, allow_loopback_http=True, minimum_free_bytes=0)
+        web = None
+        if version == 4:
+            daily = GOLDEN["daily"]
+            web = root.parent / "public-site"
+            path = f"word-reports/{daily['day']}/{daily['sha256']}/report.json"
+            web_build(web, {path: json.dumps(daily, ensure_ascii=False).encode()})
+        config = WorkbenchConfig(
+            origin, root, web_dir=web, allow_loopback_http=True, minimum_free_bytes=0
+        )
         auth_config = AuthConfig(
             origin,
             "offline-fixture",

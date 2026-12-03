@@ -2,13 +2,13 @@
 
 import hashlib
 import json
-import os
 import sqlite3
-import stat
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+
+from . import feedback_recovery as recovery
 
 POSITIVE = {"clear", "well_supported"}
 NEGATIVE = {"factual_error", "missing_condition", "citation_mismatch", "hard_to_follow", "other"}
@@ -68,38 +68,73 @@ def timestamp():
 
 
 class FeedbackStore:
-    def __init__(self, data_dir):
-        folder = Path(data_dir) / "quality-feedback"
-        folder.mkdir(mode=0o700, exist_ok=True)
-        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode & 0o077:
-            raise ValueError("feedback storage requires a private directory")
+    def __init__(self, data_dir, revocation_dir=None, *, adopt_live_v1=False):
+        data_dir = Path(data_dir)
+        folder = recovery.private_folder(data_dir / "quality-feedback")
         self.path = folder / "feedback.sqlite3"
-        initialized = Path(data_dir) / ".quality-feedback-initialized"
-        flags = os.O_RDWR | os.O_NOFOLLOW
-        fd = os.open(self.path, flags if initialized.exists() else flags | os.O_CREAT, 0o600)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
-                raise ValueError("invalid feedback database")
-        finally:
-            os.close(fd)
-        with closing(sqlite3.connect(self.path)) as db:
+        # The workbench default is inside the data backup. Keep feedback's authority
+        # outside that restore unit even when no separate operations volume is configured.
+        revocations = Path(revocation_dir or data_dir / "revocations")
+        if revocations.is_relative_to(data_dir):
+            revocations = data_dir.with_name("." + data_dir.name + "-feedback-revocations")
+        recovery.private_folder(revocations)
+        self.journal = revocations / "feedback-revocations.sqlite3"
+        initialized = data_dir / ".quality-feedback-initialized"
+        if adopt_live_v1 and not initialized.is_file():
+            raise ValueError("v1 migration requires an initialized live database")
+        fresh = not self.path.exists() and not initialized.exists() and not self.journal.exists()
+        recovery.private_database(self.path, create=fresh)
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True)) as db:
+            db.row_factory = sqlite3.Row
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0 and not initialized.exists():
-                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
-            elif version != 1:
-                raise ValueError("unsupported or incomplete feedback database")
+            migrate = adopt_live_v1 and initialized.is_file() and version == 1
+            if adopt_live_v1 and not migrate:
+                raise ValueError("v1 migration requires an initialized live v1 database")
+            if not fresh and version != 2 and not migrate:
+                raise ValueError("feedback requires verified offline v1 migration or recovery")
+            recovery.private_database(self.journal, create=fresh or migrate)
+            recovery.attach(db, self.journal)
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                if fresh:
+                    for statement in SCHEMA.split(";"):
+                        if statement.strip():
+                            db.execute(statement)
+                if fresh or migrate:
+                    recovery.initialize(db)
+                if migrate:
+                    for row in db.execute("SELECT id FROM creation_receipts WHERE digest IS NULL"):
+                        recovery.record(db, row["id"], "delete", None, None)
+                    for row in db.execute("SELECT * FROM feedback WHERE state='withdrawn'"):
+                        recovery.record(db, row["id"], "withdraw", row["revision"], row["updated"])
+                recovery.verify(db, replay=True)
         initialized.touch(mode=0o600, exist_ok=True)
 
     @contextmanager
     def transaction(self, *, write=False):
         with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10)) as db:
             db.row_factory = sqlite3.Row
+            recovery.attach(db, self.journal)
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             with db:
+                recovery.verify(db)
                 yield db
+
+    def receipt(self, owner, key):
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT id,digest FROM creation_receipts WHERE owner=? AND request_key=?",
+                (owner, hashlib.sha256(key.encode()).hexdigest()),
+            ).fetchone()
+            if row is None:
+                raise FeedbackError(404, "receipt_not_found")
+            if row["digest"] is None:
+                raise FeedbackError(410, "feedback_deleted")
+            return {"id": row["id"], "revision": 1}
 
     @staticmethod
     def _receipt(db, owner, key, digest):
@@ -168,6 +203,7 @@ class FeedbackStore:
             row = self._entry(db, fid, owner)
             self._check(row, revision, active=operation != "delete")
             if operation == "delete":
+                recovery.record(db, fid, "delete", None, None)
                 db.execute("DELETE FROM feedback WHERE id=?", (fid,))
                 db.execute("UPDATE creation_receipts SET digest=NULL WHERE id=?", (fid,))
                 return
@@ -180,6 +216,7 @@ class FeedbackStore:
                 state = "active"
             elif operation == "withdraw":
                 state = "withdrawn"
+                recovery.record(db, fid, "withdraw", revision + 1, now)
                 db.execute(
                     "INSERT INTO versions SELECT id,?,rating,reason,note,? FROM versions WHERE id=? AND revision=?",
                     (revision + 1, now, fid, revision),
@@ -250,7 +287,17 @@ class FeedbackStore:
                 )
             return item
 
-    def browse(self, *, owner=None, reviewer=False, filters=None, limit=25, offset=0, stats=False):
+    def browse(
+        self,
+        *,
+        owner=None,
+        reviewer=False,
+        filters=None,
+        limit=25,
+        offset=0,
+        stats=False,
+        include_groups=False,
+    ):
         if owner is None and not reviewer:
             raise ValueError("missing feedback read scope")
         clauses, args = [], []
@@ -280,7 +327,8 @@ class FeedbackStore:
                    WHERE d2.id=f.id AND d2.revision=f.revision) WHERE """ + " AND ".join(clauses)
         with self.transaction() as db:
             total = db.execute("SELECT COUNT(*)" + base, args).fetchone()[0]
-            if stats:
+            result = {"total": total}
+            if stats or include_groups:
                 groups = {
                     key: [
                         dict(row)
@@ -297,7 +345,9 @@ class FeedbackStore:
                     ]
                     for key, column in columns.items()
                 }
-                return {"total": total, "groups": groups}
+                result["groups"] = groups
+                if stats:
+                    return result
             rows = db.execute(
                 """SELECT f.id,f.revision,f.state,f.source,f.updated,v.rating,v.reason,
                    COALESCE(d.status,'pending') AS assessment"""
@@ -305,4 +355,4 @@ class FeedbackStore:
                 + " ORDER BY f.updated DESC,f.id LIMIT ? OFFSET ?",
                 [*args, limit, offset],
             )
-            return {"total": total, "items": [dict(row) for row in rows]}
+            return {**result, "items": [dict(row) for row in rows]}

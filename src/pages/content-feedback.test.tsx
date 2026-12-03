@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EvaluationForm, emptyEvaluation } from "./SelectionFeedback";
+import { EvaluationForm, FeedbackSubmission, emptyEvaluation } from "./SelectionFeedback";
 import { safeNextPath, siteLoginReturn } from "./workbench-navigation";
 
-afterEach(cleanup);
+import ContentFeedback from "./ContentFeedback";
+import * as sessionModule from "./WorkbenchSession";
+import { MemoryRouter } from "react-router-dom";
+import { WorkbenchApi } from "./workbench-api";
+import type { PublicSelection } from "./public-content-source";
+
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("feedback evaluation", () => {
   it("submits a positive rating without a reason", async () => {
@@ -30,4 +36,87 @@ describe("feedback evaluation", () => {
     expect(siteLoginReturn("/feedback")).toBe("/#/feedback");
     expect(safeNextPath("/feedback")).toBe("/feedback");
   });
+});
+
+const selection: PublicSelection = {
+  source: {kind: "topic", id: "sample", version: "a".repeat(64)},
+  target: {dailyReportId: "topic:sample@" + "a".repeat(64), anchor: "pub-sel:v1?ptr=%2Fabstract&s=0&e=1"},
+  highlightText: "甲", blockPointer: "/abstract", start: 0, end: 1,
+};
+function mountSubmission() {
+  const api = new WorkbenchApi();
+  const member = {auth_provider: "local" as const, user_id: "one", github_id: null, github_login: null,
+    username: "one", display_name: "One", is_admin: false, status: "active", daily_generation_limit: 10, active_job_limit: 2};
+  api.adoptSession({authenticated: true, member, csrf_token: "test-csrf", expires_at: "2099-01-01"});
+  return render(<MemoryRouter><FeedbackSubmission api={api} owner="one" selection={selection} /></MemoryRouter>);
+}
+describe("feedback submission recovery", () => {
+  it("retains the original key when the first request never reached the service", async () => {
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json({detail: {code: "receipt_not_found"}}, {status: 404}))
+      .mockResolvedValueOnce(Response.json({id: "12345678-1234-1234-1234-123456789012", revision: 1}, {status: 201}));
+    vi.stubGlobal("fetch", fetcher);
+    const first = mountSubmission();
+    fireEvent.click(await screen.findByRole("button", {name: "提交反馈"}));
+    await screen.findByRole("button", {name: "核对回执"});
+    first.unmount();
+    mountSubmission();
+    fireEvent.click(await screen.findByRole("button", {name: "继续上次提交"}));
+    await screen.findByRole("link", {name: "查看我的反馈"});
+    expect(fetcher.mock.calls.map(([path, init]) => [path, init.method])).toEqual([
+      ["/api/feedback/v1/items", "POST"], ["/api/feedback/v1/receipt", "GET"], ["/api/feedback/v1/items", "POST"]]);
+    const keys = fetcher.mock.calls.map(([, init]) => init.headers["Idempotency-Key"]);
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+  });
+  it("does not post when a durable retry key cannot be saved", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("storage unavailable"); });
+    mountSubmission();
+    fireEvent.click(await screen.findByRole("button", {name: "提交反馈"}));
+    expect((await screen.findByRole("alert")).textContent).toContain("无法保存重试标识");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("keeps a deleted submission closed until the user explicitly starts another", async () => {
+    const fetcher = vi.fn().mockRejectedValueOnce(Error("offline"))
+      .mockResolvedValueOnce(Response.json({detail: {code: "feedback_deleted"}}, {status: 410}));
+    vi.stubGlobal("fetch", fetcher);
+    const first = mountSubmission();
+    fireEvent.click(await screen.findByRole("button", {name: "提交反馈"}));
+    await screen.findByRole("button", {name: "核对回执"});
+    first.unmount();
+    mountSubmission();
+    await screen.findByText("上次提交的反馈已删除。");
+    expect(screen.queryByRole("button", {name: "提交反馈"})).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("renders filtered reviewer counts and rows from one response", async () => {
+  const api = new WorkbenchApi();
+  vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
+    api, session: {member: {user_id: "reviewer", role: "researcher"}, csrf_token: "csrf"},
+  } as sessionModule.WorkbenchSessionState);
+  const counts = [{value: "helpful", count: 1}];
+  const row = {id: "one", source: "report-version", updated: "2026-12-01", revision: 1, state: "active",
+    rating: "helpful", reason: null, assessment: "pending"};
+  const fetcher = vi.fn(async (path: string) => {
+    if (path.endsWith("/access")) return Response.json({canReview: true});
+    if (path.includes("/review/items?")) {
+      const problem = path.includes("rating=problem");
+      const groups = {source: [{value: row.source, count: 1}], rating: counts, reason: [{value: null, count: 1}], status: [{value: "pending", count: 1}]};
+      return Response.json(problem ? {items: [], total: 0, groups: {source: [], rating: [], reason: [], status: []}} : {items: [row], total: 1, groups});
+    }
+    throw Error("Unexpected endpoint " + path);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<MemoryRouter initialEntries={["/feedback?view=review"]}><ContentFeedback /></MemoryRouter>);
+  expect(await screen.findByText("共 1 条")).toBeTruthy();
+  expect(screen.getByText("1 条记录")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("评价筛选"), {target: {value: "problem"}});
+  expect(await screen.findByText("共 0 条")).toBeTruthy();
+  expect(screen.getByText("0 条记录")).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([path]) => path.includes("/review/"))).toHaveLength(2);
 });
