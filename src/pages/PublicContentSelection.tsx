@@ -69,7 +69,9 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   const generation = useRef(0);
   const callbacks = useRef({ onSelectionChange, onVerifiedSelection });
   callbacks.current = { onSelectionChange, onVerifiedSelection };
-  const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const workbenchEnabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const previewOnly = !workbenchEnabled && import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true";
+  const enabled = workbenchEnabled || previewOnly;
   const active = selected?.target.dailyReportId === identity ? selected : null;
   const toolsOpen = enabled && Boolean(active || message);
   const panelOpen = toolsOpen && (railWidth !== null || compactExpanded);
@@ -147,6 +149,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     } catch (error) { setSelected(null); callbacks.current.onSelectionChange?.(null); setMessage((error as Error).message); }
   }
   async function verify() {
+    if (!workbenchEnabled) return;
     if (!active || !api || !state?.session) { setMessage("请先登录工作台再核验原文"); return; }
     const token = ++generation.current;
     setBusy(true); setMessage("");
@@ -196,12 +199,13 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         <div className="public-selection-footer">
           <div className="public-selection-actions" role="group" aria-label="选文操作">
             {toolsContent?.selection && <>
-              <button type="button" disabled={!panelOpen || busy} onClick={() => void verify()}>核验原文</button>
+              <button type="button" disabled={previewOnly || !panelOpen || busy} onClick={() => void verify()}>核验原文</button>
               <button type="button" aria-label="复制原文定位链接" disabled={!panelOpen} onClick={() => active && void copy(active.target)}>复制定位</button>
             </>}
             {railWidth === null && <button type="button" disabled={!panelOpen} onClick={collapse}>收起</button>}
             <button type="button" disabled={!panelOpen} onClick={dismiss}>取消</button>
           </div>
+          {previewOnly && <p>选文预览：可复制定位链接；后台核验与保存暂不可用。</p>}
           <p role="status">{toolsContent?.busy ? "正在核验原文…" : toolsContent?.message}</p>
         </div>
       </aside>
