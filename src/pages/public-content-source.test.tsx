@@ -173,7 +173,7 @@ it("keeps an unsent explanation while the same selection is collapsed, and clear
     <p data-report-pointer="/abstract">摘要😀</p></PublicContentSelection></MemoryRouter>);
   const paragraph = container.querySelector("[data-report-pointer]")!;
   const highlight = () => { select(paragraph.firstChild!, 0, paragraph.firstChild!, 2); fireEvent.pointerUp(paragraph); };
-  const click = (name: string) => fireEvent.click(screen.getByRole("button", {name,exact:true}));
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
   highlight(); click("展开选文面板"); click("反馈");
   const note = await screen.findByLabelText("补充说明");
   fireEvent.change(note, {target:{value:"还有一个问题"}});
