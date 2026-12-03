@@ -318,3 +318,10 @@ server/.venv/bin/ruff check server/src server/tests
 - **dailyReportId**：Notes v1 历史字段名，实际存「内容版本标识」`{kind}:{id}@{version}`。
 - **anchor**：`pub-sel:v1?ptr=…&s=…&e=…`，指向源 JSON 的结构指针 + 码点区间。
 - **回执状态**：`applied/deleted/duplicate/ignored_stale/version_conflict/source_deleted/report_archived`。
+
+## 12. 执行记录（2026-12-04）
+
+- 代码：`63578b2`（feat，8 文件 +800/−7）、`b725865`（本计划）；分支 `feat/private-notes-public-selection`；PR https://github.com/KazzeMaru/auto-research-report-website/pull/8 。
+- 前端验证：`public-notes-model.test.tsx` 6/6、`public-notes-drawer.test.tsx` 3/3、`topic-report.test.tsx` 17/17；`npm run build` 通过；全量 vitest 仅既有 `workbench-*` 环境性失败，新路径 0 失败。
+- 服务端验证：Linux aarch64（910B DevBox）上 `pytest tests/test_notes_memory_and_rbac_api.py tests/test_public_content_source.py` → 426 passed，exit 0；包含 `test_real_notes_roundtrip_isolation_and_permanent_delete`（真实保存/双账号隔离/永久删除）与 idempotency/key rotation 用例。
+- 未做：浏览器 + 真实后端的端到端联调（本机无私有 `site.json`/OAuth 凭据）；issue 验收 3–6 的 UI 步骤需在有后端的环境补。
