@@ -6,7 +6,7 @@ import { paragraphAt, paragraphOffset, paragraphRange, paragraphText } from "./p
 
 export const PUBLIC_PROJECTION = "public-text-v1";
 const HASH = /^[a-f0-9]{64}$/;
-export type PublicSource = { kind: "daily" | "topic"; id: string; version: string };
+export type PublicSource = { kind: "daily" | "topic"; id: string; version: string; surface?: "analysis" };
 export type PublicTarget = { dailyReportId: string; anchor: string; title?: string };
 export type PublicSelection = { source: PublicSource; target: PublicTarget; highlightText: string; blockPointer: string; endBlockPointer?: string; start: number; end: number };
 export type PublicProjection = ReadonlyMap<string, string>;
@@ -139,6 +139,9 @@ export function capturePublicSelection(container: HTMLElement, source: PublicSou
   const pointer = first.dataset.reportPointer!, endPointer = last.dataset.reportPointer!;
   const keys = selectionKeys(blocks, pointer, endPointer);
   if (!keys.length) return null;
+  if (first !== last && Array.from(container.querySelectorAll("[data-selection-barrier]")).some(el => range.intersectsNode(el))) {
+    throw new Error("选区经过尚未接入的材料，请在连续的分析正文内选取");
+  }
   const nodes = paragraphRange(container, pointer, endPointer);
   if (nodes.length !== keys.length || nodes.some((node, i) => node.dataset.reportPointer !== keys[i]
       || (keys.length > 1 && (node.closest("[hidden], details:not([open])") || node.checkVisibility?.() === false)))) {
@@ -153,8 +156,9 @@ export function capturePublicSelection(container: HTMLElement, source: PublicSou
 }
 export function publicSelectionPath(target: PublicTarget): string {
   const source = parseSourceIdentity(target.dailyReportId);
-  if (!source || !decodePublicAnchor(target.anchor) || !HASH.test(source.version)) throw new Error("无效的原文位置");
+  const position = decodePublicAnchor(target.anchor);
+  if (!source || !position || !HASH.test(source.version)) throw new Error("无效的原文位置");
   const query = new URLSearchParams({ version: source.version, selection: target.anchor });
-  if (source.kind === "topic") query.set("view", "report");
+  if (source.kind === "topic") query.set("view", position.pointer.startsWith("/analysis/") ? "analysis-source" : "report");
   return `/${source.kind === "daily" ? "reports" : "topics"}/${source.id}?${query}`;
 }

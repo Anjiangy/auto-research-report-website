@@ -137,8 +137,11 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       const next = capturePublicSelection(root.current, source, blocks);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
       const selection = window.getSelection();
+      const hint = source.surface === "analysis"
+        ? "请在问题标题、背景、局限或研究机会的正文内选取；材料卡片暂未接入。"
+        : "请从可选正文开始和结束，可连续跨段选择";
       setMessage(!next && selection && !selection.isCollapsed && root.current.contains(selection.anchorNode)
-        ? "请从可选正文开始和结束，可连续跨段选择" : "");
+        ? hint : "");
     } catch (error) { setSelected(null); callbacks.current.onSelectionChange?.(null); setMessage((error as Error).message); }
   }
   async function verify() {
@@ -166,7 +169,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     } catch { if (token === generation.current) setMessage("复制失败，请允许剪贴板访问后重试"); }
   }
   const login = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
-  const mirrorHref = login ? `${new URL(login).origin}/#/${source.kind === "daily" ? "reports" : "topics"}/${source.id}?version=${source.version}${source.kind === "topic" ? "&view=report" : ""}` : undefined;
+  const mirrorHref = login ? `${new URL(login).origin}/#/${source.kind === "daily" ? "reports" : "topics"}/${source.id}?version=${source.version}${source.surface === "analysis" ? "&view=analysis-source" : source.kind === "topic" ? "&view=report" : ""}` : undefined;
   return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {

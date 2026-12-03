@@ -128,12 +128,25 @@ def resolve_document(identity, anchor, document, expected_text=None):
     kind, key, version = parse_source_identity(identity)
     if not isinstance(document, dict):
         raise SourceResolutionError("source_unavailable")
-    if (kind == "daily" and (document.get("day"), document.get("sha256")) != (key, version)) or (
+    pointer, start, last, end = decode_public_anchor(anchor)
+    analysis = kind == "topic" and pointer.startswith("/analysis/")
+    if analysis:
+        if document.get("topic") != key:
+            raise SourceResolutionError("version_mismatch")
+        blocks = {}
+        for i, section in enumerate(document["sections"]):
+            base = f"/analysis/{i}"
+            blocks[f"{base}/title"] = section["title"]
+            for j, group in enumerate(section["groups"]):
+                blocks[f"{base}/{j}/title"] = group["title"]
+                for k, text in enumerate(group["paragraphs"]):
+                    blocks[f"{base}/{j}/{k}"] = text
+    elif (kind == "daily" and (document.get("day"), document.get("sha256")) != (key, version)) or (
         kind == "topic" and document.get("version") != version
     ):
         raise SourceResolutionError("version_mismatch")
-    pointer, start, last, end = decode_public_anchor(anchor)
-    blocks = project_daily(document) if kind == "daily" else project_topic(document)
+    else:
+        blocks = project_daily(document) if kind == "daily" else project_topic(document)
     if pointer not in blocks or (last or pointer) not in blocks:
         raise SourceResolutionError("position_mismatch")
     if start > len(blocks[pointer]) or end > len(blocks[last or pointer]):
@@ -179,10 +192,14 @@ class PublicSourceResolver:
     def resolve(self, target, expected_text=None):
         identity, anchor = target.get("dailyReportId"), target.get("anchor")
         kind, key, version = parse_source_identity(identity)
-        decode_public_anchor(anchor)
+        pointer, _, _, _ = decode_public_anchor(anchor)
+        analysis = kind == "topic" and pointer.startswith("/analysis/")
         folder = key if kind == "daily" else f"topic-reports/{key}"
         path = f"word-reports/{folder}/{version}/report.json"
-        manager = self.live_manager()
+        # Editorial analysis ships with the website, independently of the live report release.
+        if analysis:
+            path = f"analysis-text/{key}/{version}.json"
+        manager = None if analysis else self.live_manager()
         snapshot = manager.acquire() if manager is not None else None
         root = None
         try:
@@ -192,7 +209,8 @@ class PublicSourceResolver:
                 raise SourceResolutionError("source_unavailable")
             root = snapshot.root if snapshot else SafeDirectory(self.static.directory)
             raw = root.read(path, size=metadata["size"], limit=MAX_JSON_BYTES)
-            if hashlib.sha256(raw).hexdigest() != metadata["sha256"]:
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest != metadata["sha256"] or (analysis and digest != version):
                 raise SourceResolutionError("artifact_mismatch")
             result = resolve_document(identity, anchor, strict_json_loads(raw), expected_text)
             result["artifactSha256"] = metadata["sha256"]

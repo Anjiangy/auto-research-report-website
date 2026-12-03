@@ -128,6 +128,33 @@ def sealed(tmp_path):
     return PublicSourceResolver(static), target, file, static
 
 
+@pytest.mark.parametrize("topic", ["aclgraph", "inference-diagnosis", "speculative-decoding"])
+def test_published_analysis_uses_website_snapshot_even_with_live_reports(tmp_path, topic):
+    repo = Path(__file__).resolve().parents[2]
+    index = json.loads((repo / "src/pages/analysis-text-versions.json").read_bytes())
+    version = index[topic]
+    path = f"analysis-text/{topic}/{version}.json"
+    raw = (repo / "public" / path).read_bytes()
+    quote = json.loads(raw)["sections"][0]["groups"][2]["paragraphs"][0][:12]
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    metadata = {"sha256": version, "size": len(raw)}
+    static = SimpleNamespace(directory=tmp_path, files={path: metadata})
+    resolver = PublicSourceResolver(static, live_manager=lambda: pytest.fail("expected website"))
+    target = {
+        "dailyReportId": f"topic:{topic}@{version}",
+        "anchor": anchor("/analysis/0/2/0", 0, 12),
+    }
+    assert resolver.resolve(target, quote)["highlightText"] == quote
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(target, "另一段原文")
+    file.write_bytes(raw + b" ")
+    metadata.update(size=len(raw) + 1, sha256=hashlib.sha256(raw + b" ").hexdigest())
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(target, quote)
+
+
 def test_sealed_artifact_and_tampering(sealed):
     resolver, target, file, _ = sealed
     assert resolver.resolve(target, "😀")["highlightText"] == "😀"
