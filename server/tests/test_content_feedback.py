@@ -94,6 +94,11 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
     assert api.request("PATCH", detail, json=change).json()["revision"] == 2
     assert api.request("PATCH", detail, json=change).status_code == 409
     assert api.request("GET", detail).json()["assessment"] == "pending"
+    (web / file.relative_to(static.directory)).unlink()
+    assert api.request("PATCH", detail, json=change | {"expectedRevision": 2}).status_code in (
+        404,
+        422,
+    )
     assert (
         api.request("POST", detail + "/withdraw", json={"expectedRevision": 2}).status_code == 200
     )
@@ -123,7 +128,9 @@ def test_duplicate_and_concurrent_edits_survive_restart(tmp_path, sealed):
 
     def edit(note):
         try:
-            return store.change("owner", fid, 1, "edit", rating="helpful", note=note)["revision"]
+            return store.change(
+                "owner", fid, 1, "edit", rating="helpful", note=note, resolver=resolver
+            )["revision"]
         except FeedbackError as exc:
             assert exc.status == 409
             return None

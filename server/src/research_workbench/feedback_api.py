@@ -146,6 +146,7 @@ def build_feedback_router(store, resolver, reviewer_ids):
             rating=body.rating,
             reason=body.reason,
             note=body.note,
+            resolver=resolver,
         )
 
     @router.post("/items/{fid}/withdraw")

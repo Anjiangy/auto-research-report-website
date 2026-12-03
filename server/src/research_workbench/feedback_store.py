@@ -152,7 +152,18 @@ class FeedbackStore:
         if row["revision"] != revision or (active and row["state"] != "active"):
             raise FeedbackError(409, "feedback_conflict")
 
-    def change(self, owner, fid, revision, operation, *, rating=None, reason=None, note=""):
+    def change(
+        self, owner, fid, revision, operation, *, rating=None, reason=None, note="", resolver=None
+    ):
+        if operation == "edit":
+            with self.transaction() as db:
+                previous = self._entry(db, fid, owner)
+                self._check(previous, revision)
+                snapshot = json.loads(previous["snapshot"])
+            validate_evaluation(rating, reason, note)
+            verified = resolver.resolve(snapshot["target"], snapshot["highlightText"])
+            if verified != snapshot:
+                raise FeedbackError(422, "source_changed")
         with self.transaction(write=True) as db:
             row = self._entry(db, fid, owner)
             self._check(row, revision, active=operation != "delete")
@@ -162,7 +173,6 @@ class FeedbackStore:
                 return
             now = timestamp()
             if operation == "edit":
-                validate_evaluation(rating, reason, note)
                 db.execute(
                     "INSERT INTO versions VALUES (?,?,?,?,?,?)",
                     (fid, revision + 1, rating, reason, note, now),
