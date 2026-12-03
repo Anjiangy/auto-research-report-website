@@ -1,26 +1,31 @@
 # ruff: noqa: F811 -- reuse the real workbench and sealed-report pytest fixtures.
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import test_notes_memory_and_rbac_api as harness
-from test_notes_memory_and_rbac_api import (  # noqa: F401
-    api,
-    api_factory,
-    database_factory,
-    database_templates,
-    python_signer,
-)
+import test_phase2b_fault_matrix_e2e as workbench
+from test_phase2b_fault_matrix_e2e import templates, worlds  # noqa: F401
 from test_public_content_source import sealed  # noqa: F401
+from test_static_cache_and_live_reports import web_build
 
-from research_workbench.feedback_api import build_feedback_router
 from research_workbench.feedback_store import FeedbackError, FeedbackStore
 
 BASE = "/api/feedback/v1"
 
 
-def test_session_scope_and_feedback_lifecycle(api, sealed, tmp_path):
-    resolver, target, _, _ = sealed
-    store = FeedbackStore(tmp_path)
-    api.app.include_router(build_feedback_router(store, resolver, {harness.OWNER}))
+def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypatch):
+    _, target, file, static = sealed
+    web = tmp_path / "published"
+    web_build(web, {file.relative_to(static.directory).as_posix(): file.read_bytes()})
+    monkeypatch.setattr(
+        workbench,
+        "WorkbenchConfig",
+        partial(
+            workbench.WorkbenchConfig, web_dir=web, feedback_reviewer_ids=frozenset({harness.OWNER})
+        ),
+    )
+    api = worlds()
+    store = FeedbackStore(api.path.parent)
     route = BASE + "/items"
     body = {
         "target": target,
