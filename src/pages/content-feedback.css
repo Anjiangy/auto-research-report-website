@@ -1,0 +1,8 @@
+.feedback-workspace { max-width: 64rem; margin: 2rem auto; padding: 1rem; overflow-wrap: anywhere; }
+.feedback-workspace nav, .feedback-workspace li { display: flex; flex-wrap: wrap; gap: .75rem; align-items: baseline; margin: .6rem 0; }
+.feedback-form fieldset { display: grid; gap: .5rem; min-width: 0; border: 0; padding: .5rem 0; }
+.feedback-form label { display: grid; gap: .25rem; }
+.feedback-form select, .feedback-form textarea { width: 100%; min-width: 0; font: inherit; color: inherit; }
+.feedback-form textarea { min-height: 4em; resize: vertical; }
+.feedback-workspace blockquote { margin: 1rem 0; padding-inline-start: 1rem; border-inline-start: 3px solid currentColor; white-space: pre-wrap; }
+.selection-feedback { max-height: 45vh; overflow: auto; }

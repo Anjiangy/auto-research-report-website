@@ -11,6 +11,7 @@ const DailyReportReader = lazy(() => import("./DailyReportReader"));
 const TopicPages = lazy(() => import("./TopicPages"));
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
+const ContentFeedback = lazy(() => import("./ContentFeedback"));
 const GroupMods = lazy(() => import("./GroupMods"));
 const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
 const AuthRegisterPage = lazy(() => import("./AuthRegisterPage"));
@@ -44,7 +45,8 @@ export default function DocxPreview() {
   const authRoute = pathname === "/login" || pathname === "/register";
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
-  const result = useJson<Catalog>(authRoute || topicRoute || groupRoute ? undefined : "catalog.json");
+  const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const result = useJson<Catalog>(authRoute || topicRoute || groupRoute || feedbackRoute ? undefined : "catalog.json");
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -62,6 +64,8 @@ export default function DocxPreview() {
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开登录页面…</div>}>
           <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
         </Suspense>
+      ) : feedbackRoute ? (
+        <Suspense fallback={<p role="status">正在打开反馈…</p>}><ContentFeedback /></Suspense>
       ) : groupRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开组内 MOD…</div>}><Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes></Suspense>
       ) : pathname === "/contributors" ? (

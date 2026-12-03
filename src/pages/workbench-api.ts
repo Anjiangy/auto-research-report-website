@@ -301,6 +301,13 @@ export class WorkbenchApi {
   hasPendingAuth(): boolean { return !!this.authController; }
   hasCsrf(): boolean { return !!this.csrf; }
   getCsrfToken(): string { return this.csrf; }
+  feedback<T>(route: string, method = "GET", body?: unknown, key?: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T> {
+    if (!/^(access|review\/stats|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
+      throw new Error("反馈接口路径无效。");
+    }
+    const params = query?.toString();
+    return this.request("/api/feedback/v1/" + route + (params ? "?" + params : ""), method, body, key, signal);
+  }
   getSessionOwner(): string { return this.sessionOwner; }
   notifySessionRejected(error: WorkbenchError): void { this.onSessionRejected?.(error); }
   currentAuthEpoch(): number { return this.authEpoch; }

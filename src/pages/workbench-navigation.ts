@@ -69,6 +69,7 @@ export function safeResearchContext(value: unknown): ResearchContext | undefined
 
 /** OAuth returns only to a known route inside this site's hash router. */
 export function siteLoginReturn(pathname: string, search = ""): string {
+  if (pathname === "/feedback") return "/#/feedback";
   if (pathname === adminLocation || pathname === archivesLocation) return "/#" + pathname;
   if (pathname === "/research") return "/#" + researchPath(search);
   if (!/^\/(?:$|(?:reports|topics|group-mods|contributors|statistics|items|runs)(?:\/|$))/.test(pathname)) return "/#/";
@@ -88,6 +89,7 @@ export function siteLoginReturn(pathname: string, search = ""): string {
 
 /** Validate every decoding layer before handing a target to the hash router or OAuth. */
 export function safeNextPath(raw: string | null | undefined, fallback = "/research"): string {
+  if (raw === "/feedback") return raw;
   if (!raw || raw.length > 2046 || raw !== raw.trim()) return fallback;
   const question = raw.indexOf("?"), pathname = question < 0 ? raw : raw.slice(0, question);
   // Only single-encoded query spaces normalize safely through the backend's unquote.

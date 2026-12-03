@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { useSearchParams } from "react-router-dom";
 import { codePointOffsetToUtf16Offset } from "./WorkbenchReportSelection";
 import { useWorkbenchSession } from "./WorkbenchSession";
+import { SelectionFeedback } from "./SelectionFeedback";
 import { workbenchLoginEntry } from "./workbench-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { capturePublicSelection, PUBLIC_PROJECTION, publicSelectionPath, resolvePublicSelection, sourceIdentity,
@@ -205,6 +206,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
             {railWidth === null && <button type="button" disabled={!panelOpen} onClick={collapse}>收起</button>}
             <button type="button" disabled={!panelOpen} onClick={dismiss}>取消</button>
           </div>
+          {active && panelOpen && <SelectionFeedback key={identity + active.target.anchor + (state?.session?.member?.user_id ?? "")} selection={active} preview={previewOnly} />}
           {previewOnly && <p>选文预览：可复制定位链接；后台核验与保存暂不可用。</p>}
           <p role="status">{toolsContent?.busy ? "正在核验原文…" : toolsContent?.message}</p>
         </div>

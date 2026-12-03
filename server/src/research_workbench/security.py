@@ -149,6 +149,16 @@ class RequestBoundary:
         max_seconds = 5 if local_auth else MAX_BODY_SECONDS
         if notes_batch:
             max_bytes, max_seconds = 1024 * 1024, 30
+        elif scope["method"] == "POST" and canonical_path == "/api/feedback/v1/items":
+            max_bytes, max_seconds = 320 * 1024, 15
+        elif (
+            scope["method"] == "PATCH"
+            and re.fullmatch(r"/api/feedback/v1/items/[^/]+", canonical_path or "")
+        ) or (
+            scope["method"] == "POST"
+            and re.fullmatch(r"/api/feedback/v1/review/items/[^/]+/decisions", canonical_path or "")
+        ):
+            max_bytes, max_seconds = 128 * 1024, 15
         elif notes_items or agent_turn:
             max_bytes, max_seconds = 128 * 1024, 15
         elif agent_memory_patch:

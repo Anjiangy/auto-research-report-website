@@ -1,0 +1,173 @@
+"""Owner and reviewer routes for public-source quality feedback."""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from .auth.service import require_member
+from .feedback_store import FeedbackError
+from .public_content_source import SourceResolutionError
+
+
+class StrictInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Target(StrictInput):
+    dailyReportId: str = Field(min_length=1, max_length=256)
+    anchor: str = Field(min_length=1, max_length=1000)
+    title: str | None = Field(default=None, max_length=512)
+
+
+class Evaluation(StrictInput):
+    rating: Literal["helpful", "problem"]
+    reason: str | None = Field(default=None, max_length=48)
+    note: str = Field(default="", max_length=4000)
+
+
+class Create(Evaluation):
+    target: Target
+    highlightText: str = Field(min_length=1, max_length=20000)
+
+
+class Revision(StrictInput):
+    expectedRevision: int = Field(ge=1)
+
+
+class Edit(Evaluation, Revision):
+    pass
+
+
+class Decision(Revision):
+    expectedDecisionVersion: int = Field(default=0, ge=0)
+    status: Literal["needs_evidence", "accepted", "declined"]
+    result: str = Field(min_length=1, max_length=4000)
+    internalNote: str = Field(default="", max_length=4000)
+
+
+def reject(status, code):
+    messages = {
+        403: "当前账号无此权限。",
+        404: "记录或固定版本不可用。",
+        409: "记录已变更，请刷新后重试。",
+        410: "反馈已删除。",
+        422: "请核对选文、评价和说明。",
+    }
+    return HTTPException(status, {"code": code, "message": messages[status]})
+
+
+def guarded(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except FeedbackError as exc:
+        raise reject(exc.status, exc.code) from None
+    except SourceResolutionError as exc:
+        raise reject(404 if exc.code == "source_unavailable" else 422, exc.code) from None
+
+
+def build_feedback_router(store, resolver, reviewer_ids):
+    router = APIRouter(prefix="/api/feedback/v1")
+
+    def writer(member=Depends(require_member)):
+        if member.role not in {"researcher", "maintainer", "admin"}:
+            raise reject(403, "read_only")
+        return member
+
+    def reviewer(member=Depends(writer)):
+        if member.user_id not in reviewer_ids:
+            raise reject(403, "reviewer_required")
+        return member
+
+    def filters(
+        source: str | None = None,
+        rating: str | None = None,
+        reason: str | None = None,
+        status: str | None = None,
+    ):
+        return dict(source=source, rating=rating, reason=reason, status=status)
+
+    def page(
+        limit: Annotated[int, Query(ge=1, le=100)] = 25, offset: Annotated[int, Query(ge=0)] = 0
+    ):
+        return dict(limit=limit, offset=offset)
+
+    @router.get("/access")
+    def access(member=Depends(require_member)):
+        return {"canReview": member.user_id in reviewer_ids and member.role != "viewer"}
+
+    @router.post("/items", status_code=201)
+    def create(
+        body: Create,
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=128)],
+        member=Depends(writer),
+    ):
+        target = body.target.model_dump(include={"dailyReportId", "anchor"})
+        return guarded(
+            store.create,
+            member.user_id,
+            idempotency_key,
+            target,
+            body.highlightText,
+            body.rating,
+            body.reason,
+            body.note,
+            resolver,
+        )
+
+    @router.get("/items")
+    def mine(member=Depends(require_member), selected=Depends(filters), pagination=Depends(page)):
+        return store.browse(owner=member.user_id, filters=selected, **pagination)
+
+    @router.get("/items/{fid}")
+    def detail(fid: str, member=Depends(require_member)):
+        return guarded(store.detail, fid, owner=member.user_id)
+
+    @router.patch("/items/{fid}")
+    def edit(fid: str, body: Edit, member=Depends(writer)):
+        return guarded(
+            store.change,
+            member.user_id,
+            fid,
+            body.expectedRevision,
+            "edit",
+            rating=body.rating,
+            reason=body.reason,
+            note=body.note,
+        )
+
+    @router.post("/items/{fid}/withdraw")
+    def withdraw(fid: str, body: Revision, member=Depends(writer)):
+        return guarded(store.change, member.user_id, fid, body.expectedRevision, "withdraw")
+
+    @router.delete("/items/{fid}", status_code=204)
+    def delete(fid: str, expectedRevision: Annotated[int, Query(ge=1)], member=Depends(writer)):
+        guarded(store.change, member.user_id, fid, expectedRevision, "delete")
+
+    @router.get("/review/items")
+    def queue(member=Depends(reviewer), selected=Depends(filters), pagination=Depends(page)):
+        return store.browse(reviewer=True, filters=selected, **pagination)
+
+    @router.get("/review/stats")
+    def stats(member=Depends(reviewer), selected=Depends(filters)):
+        return store.browse(reviewer=True, filters=selected, stats=True)
+
+    @router.get("/review/items/{fid}")
+    def review_detail(fid: str, member=Depends(reviewer)):
+        return guarded(store.detail, fid, reviewer=True)
+
+    @router.post("/review/items/{fid}/decisions")
+    def assess(fid: str, body: Decision, member=Depends(reviewer)):
+        guarded(
+            store.assess,
+            member.user_id,
+            fid,
+            body.expectedRevision,
+            body.status,
+            body.result,
+            body.internalNote,
+            body.expectedDecisionVersion,
+        )
+        return {"id": fid, "revision": body.expectedRevision, "assessment": body.status}
+
+    return router
