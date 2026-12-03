@@ -6,7 +6,7 @@ import { paragraphAt, paragraphOffset, paragraphRange, paragraphText } from "./p
 
 export const PUBLIC_PROJECTION = "public-text-v1";
 const HASH = /^[a-f0-9]{64}$/;
-export type PublicSource = { kind: "daily" | "topic"; id: string; version: string; surface?: "analysis" };
+export type PublicSource = { kind: "daily" | "topic" | "page"; id: string; version: string; surface?: "analysis" };
 export type PublicTarget = { dailyReportId: string; anchor: string; title?: string };
 export type PublicSelection = { source: PublicSource; target: PublicTarget; highlightText: string; blockPointer: string; endBlockPointer?: string; start: number; end: number };
 export type PublicProjection = ReadonlyMap<string, string>;
@@ -68,7 +68,7 @@ export function sourceIdentity(source: PublicSource): string {
   return identity;
 }
 export function parseSourceIdentity(identity: string): PublicSource | null {
-  const match = /^(daily|topic):([a-z0-9-]+)@([a-f0-9]{64})$/.exec(identity);
+  const match = /^(daily|topic|page):([a-z0-9-]+)@([a-f0-9]{64})$/.exec(identity);
   if (!match || match[0] !== identity || identity.length > 300) return null;
   const [, kind, id, version] = match;
   if (kind === "daily") {
@@ -159,6 +159,7 @@ export function publicSelectionPath(target: PublicTarget): string {
   const position = decodePublicAnchor(target.anchor);
   if (!source || !position || !HASH.test(source.version)) throw new Error("无效的原文位置");
   const query = new URLSearchParams({ version: source.version, selection: target.anchor });
+  if (source.kind === "page") return `/feedback-source/${source.id}?${query}`;
   if (source.kind === "topic") query.set("view", position.pointer.startsWith("/analysis/") ? "analysis-source" : "report");
   return `/${source.kind === "daily" ? "reports" : "topics"}/${source.id}?${query}`;
 }

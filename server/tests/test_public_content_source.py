@@ -289,3 +289,48 @@ def test_origin_csrf_and_viewer_still_apply(public_api):
         == 403
     )
     assert api.request("GET", "/api/notes/v1/public-source", params=target).status_code == 200
+
+
+def test_public_page_media_and_table_context_are_pinned_to_sealed_bytes(tmp_path):
+    pixels = b"archived graphic"
+    image_hash = hashlib.sha256(pixels).hexdigest()
+    document = {
+        "page": "home",
+        "title": "首页",
+        "route": "/",
+        "blocks": [
+            {"text": "统计图", "context": "趋势", "media": image_hash},
+            {"text": "80", "context": "吞吐 · GPU · 速率"},
+        ],
+    }
+    raw = json.dumps(document, ensure_ascii=False).encode()
+    version = hashlib.sha256(raw).hexdigest()
+    path = f"feedback-pages/documents/{version}.json"
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    metadata = {"size": len(raw), "sha256": version}
+    image_path = f"feedback-pages/media/{image_hash}.png"
+    image = tmp_path / image_path
+    image.parent.mkdir(parents=True)
+    image.write_bytes(pixels)
+    files = {path: metadata, image_path: {"sha256": image_hash, "size": len(pixels)}}
+    resolver = PublicSourceResolver(SimpleNamespace(directory=tmp_path, files=files))
+    target = {"dailyReportId": f"page:home@{version}", "anchor": anchor("/blocks/0", 0, 3)}
+    result = resolver.resolve(target, "统计图")
+    assert (result["media"], result["pageTitle"]) == (image_hash, "首页")
+    result = resolver.resolve({**target, "anchor": anchor("/blocks/1", 0, 2)}, "80")
+    assert result["context"] == "吞吐 · GPU · 速率"
+    assert "media" not in result
+    image.write_bytes(b"X" * len(pixels))
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(target)
+    image.write_bytes(pixels)
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(target, "另一图")
+    with pytest.raises(SourceResolutionError, match="version_mismatch"):
+        resolver.resolve({**target, "dailyReportId": f"page:topics@{version}"})
+    file.write_bytes(raw + b" ")
+    metadata.update(size=len(raw) + 1, sha256=hashlib.sha256(raw + b" ").hexdigest())
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(target)

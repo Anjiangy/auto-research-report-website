@@ -72,7 +72,7 @@ export function siteLoginReturn(pathname: string, search = ""): string {
   if (pathname === "/feedback") return "/#/feedback";
   if (pathname === adminLocation || pathname === archivesLocation) return "/#" + pathname;
   if (pathname === "/research") return "/#" + researchPath(search);
-  if (!/^\/(?:$|(?:reports|topics|group-mods|contributors|statistics|items|runs)(?:\/|$))/.test(pathname)) return "/#/";
+  if (!/^\/(?:$|(?:feedback-source|reports|topics|group-mods|contributors|statistics|items|runs)(?:\/|$))/.test(pathname)) return "/#/";
   const safe = (path: string) => {
     if (path.length > 2048 || !path.startsWith("/#/")) return false;
     try {
@@ -101,7 +101,7 @@ export function safeNextPath(raw: string | null | undefined, fallback = "/resear
     const pathname = decoded.split("?")[0];
     if (/\s/.test(pathname) || /^\/(?:login|register)/i.test(pathname) || pathname.split("/").some(part => part === "." || part === "..")) return fallback;
     // Routes are deliberately allowlisted; auth endpoints and unknown routes never qualify.
-    if (!/^\/(?:$|research(?:\/(?:admin|archives))?$|(?:reports|topics|group-mods|contributors|statistics|items|runs)(?:\/[^/?]+)*$)/.test(pathname)) return fallback;
+    if (!/^\/(?:$|research(?:\/(?:admin|archives))?$|(?:feedback-source|reports|topics|group-mods|contributors|statistics|items|runs)(?:\/[^/?]+)*$)/.test(pathname)) return fallback;
     if (!decoded.includes("%")) break;
     if (i === 3) return fallback;
     try { decoded = decodeURIComponent(decoded); } catch { return fallback; }

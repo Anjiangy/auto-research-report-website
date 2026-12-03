@@ -28,7 +28,7 @@ class SourceResolutionError(ValueError):
 def parse_source_identity(identity):
     if not isinstance(identity, str) or len(identity) > 300:
         raise SourceResolutionError("invalid_source")
-    match = re.fullmatch(r"(daily|topic):([a-z0-9][a-z0-9-]*)@([a-f0-9]{64})", identity)
+    match = re.fullmatch(r"(daily|topic|page):([a-z0-9][a-z0-9-]*)@([a-f0-9]{64})", identity)
     if not match:
         raise SourceResolutionError("invalid_source")
     kind, key, version = match.groups()
@@ -130,7 +130,11 @@ def resolve_document(identity, anchor, document, expected_text=None):
         raise SourceResolutionError("source_unavailable")
     pointer, start, last, end = decode_public_anchor(anchor)
     analysis = kind == "topic" and pointer.startswith("/analysis/")
-    if analysis:
+    if kind == "page":
+        if document.get("page") != key:
+            raise SourceResolutionError("version_mismatch")
+        blocks = {f"/blocks/{i}": row["text"] for i, row in enumerate(document["blocks"])}
+    elif analysis:
         if document.get("topic") != key:
             raise SourceResolutionError("version_mismatch")
         blocks = {}
@@ -173,7 +177,17 @@ def resolve_document(identity, anchor, document, expected_text=None):
         raise SourceResolutionError("quote_mismatch")
     if any(re.search(r"[\ud800-\udfff]", blocks[key]) for key in selected_keys):
         raise SourceResolutionError("invalid_unicode")
+    extra = {}
+    if kind == "page":
+        first_row = document["blocks"][int(pointer.split("/")[-1])]
+        extra["pageTitle"] = document["title"]
+        extra["context"] = first_row["context"]
+        if not last and first_row.get("imageUrl"):
+            extra["imageUrl"] = first_row["imageUrl"]
+        if not last and first_row.get("media"):
+            extra["media"] = first_row["media"]
     return {
+        **extra,
         "target": {"dailyReportId": identity, "anchor": anchor},
         "highlightText": excerpt,
         "projectionVersion": PUBLIC_PROJECTION,
@@ -199,7 +213,10 @@ class PublicSourceResolver:
         # Editorial analysis ships with the website, independently of the live report release.
         if analysis:
             path = f"analysis-text/{key}/{version}.json"
-        manager = None if analysis else self.live_manager()
+        if kind == "page":
+            path = f"feedback-pages/documents/{version}.json"
+        website_asset = analysis or kind == "page"
+        manager = None if website_asset else self.live_manager()
         snapshot = manager.acquire() if manager is not None else None
         root = None
         try:
@@ -210,9 +227,21 @@ class PublicSourceResolver:
             root = snapshot.root if snapshot else SafeDirectory(self.static.directory)
             raw = root.read(path, size=metadata["size"], limit=MAX_JSON_BYTES)
             digest = hashlib.sha256(raw).hexdigest()
-            if digest != metadata["sha256"] or (analysis and digest != version):
+            if digest != metadata["sha256"] or (website_asset and digest != version):
                 raise SourceResolutionError("artifact_mismatch")
             result = resolve_document(identity, anchor, strict_json_loads(raw), expected_text)
+            if media := result.get("media"):
+                if not re.fullmatch(r"[a-f0-9]{64}", media):
+                    raise SourceResolutionError("artifact_mismatch")
+                image_path = f"feedback-pages/media/{media}.png"
+                image_meta = files.get(image_path)
+                if image_meta is None:
+                    raise SourceResolutionError("source_unavailable")
+                if image_meta["sha256"] != media:
+                    raise SourceResolutionError("artifact_mismatch")
+                pixels = root.read(image_path, size=image_meta["size"], limit=MAX_JSON_BYTES)
+                if hashlib.sha256(pixels).hexdigest() != media:
+                    raise SourceResolutionError("artifact_mismatch")
             result["artifactSha256"] = metadata["sha256"]
             return result
         except SourceResolutionError:
@@ -227,6 +256,6 @@ class PublicSourceResolver:
 
 
 def is_public_selection(target):
-    return str(target.get("dailyReportId", "")).startswith(("daily:", "topic:")) or str(
+    return str(target.get("dailyReportId", "")).startswith(("daily:", "topic:", "page:")) or str(
         target.get("anchor", "")
     ).startswith("pub-sel:")

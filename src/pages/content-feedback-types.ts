@@ -18,7 +18,7 @@ export type FeedbackDetail = FeedbackRecord & Evaluation & {
   created: string;
   snapshot: {
     target: Pick<PublicTarget, "dailyReportId" | "anchor">;
-    highlightText: string;
+    highlightText: string; pageTitle?: string; context?: string; media?: string; imageUrl?: string;
     projectionVersion: string;
     blockPointer: string; endBlockPointer?: string;
     start: number;

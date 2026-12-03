@@ -15,7 +15,7 @@ const failure = (e: unknown) => e instanceof Error ? e.message : "请求失败�
 
 function sourceLabel(identity: string) {
   const source = parseSourceIdentity(identity);
-  return source ? `${source.kind === "daily" ? "日报" : "专题"} · ${source.id} · ${source.version.slice(0, 8)}` : identity;
+  return source ? `${source.kind === "daily" ? "日报" : source.kind === "page" ? "页面" : "专题"} · ${source.id} · ${source.version.slice(0, 8)}` : identity;
 }
 
 function ReviewSummary({ page }: { page: ReviewPage }) {
@@ -137,6 +137,9 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       {offset + page.items.length < page.total && <button onClick={() => setOffset(offset + 25)}>下一页</button>}</section>}
     {id && detail && detail.id === id && <article className="feedback-card feedback-detail" key={detail.id + ":" + detail.revision}>
       <p>{detail.state === "withdrawn" ? "已撤回" : "已提交"} · 版本 {detail.revision} · {new Date(detail.created).toLocaleString()}</p>
+      {detail.snapshot.pageTitle && <p>{[detail.snapshot.pageTitle,detail.snapshot.context].filter(Boolean).join(" · ")}</p>}
+      {detail.snapshot.imageUrl && /^https?:\/\//.test(detail.snapshot.imageUrl) && <a href={detail.snapshot.imageUrl} target="_blank" rel="noreferrer">查看被反馈的外链图片</a>}
+      {detail.snapshot.media && /^[a-f0-9]{64}$/.test(detail.snapshot.media) && <img className="feedback-figure" src={import.meta.env.BASE_URL+"feedback-pages/media/"+detail.snapshot.media+".png"} alt={detail.snapshot.highlightText} />}
       <blockquote>{detail.snapshot.highlightText}</blockquote><Link to={publicSelectionPath(detail.snapshot.target)}>定位固定版本原文</Link>
       <details><summary>来源版本 · {sourceLabel(detail.snapshot.target.dailyReportId)}</summary><code>{detail.snapshot.target.dailyReportId}</code></details><p>{name(detail.rating)} · {name(detail.reason)}</p>{detail.note && <p>{detail.note}</p>}
       <dl><dt>意见评估</dt><dd>{name(detail.assessment)} {detail.result}</dd><dt>历史内容修订</dt><dd>{detail.historicalCorrection || "暂无修订记录"}</dd>

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
+import { usesReportSelection } from "./public-page-dom";
 import { domBoundary, paragraphRange, paragraphText } from "./public-selection-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { SelectionFeedback } from "./SelectionFeedback";
@@ -133,6 +134,10 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     if (!enabled || !root.current) return;
     generation.current++; api?.cancelPending(); setBusy(false);
     setCompactExpanded(false);
+    const native=window.getSelection();
+    if(document.documentElement.hasAttribute("data-page-feedback-enabled") && native?.rangeCount && !native.isCollapsed && !usesReportSelection(native.getRangeAt(0),root.current)) {
+      setSelected(null); setMessage(""); callbacks.current.onSelectionChange?.(null); return;
+    }
     try {
       const next = capturePublicSelection(root.current, source, blocks);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
@@ -144,6 +149,27 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         ? hint : "");
     } catch (error) { setSelected(null); callbacks.current.onSelectionChange?.(null); setMessage((error as Error).message); }
   }
+  // Touch selection handles may settle after pointerup, particularly when extending a quote.
+  useEffect(() => {
+    if (!enabled || !window.matchMedia?.("(pointer: coarse)").matches) return;
+    let timer=0;
+    function changed() {
+      window.clearTimeout(timer);
+      timer=window.setTimeout(()=>{
+        const container=root.current, native=window.getSelection();
+        if(!container || !native?.rangeCount || native.isCollapsed || document.activeElement?.closest("textarea,input,[data-selection-ignore=true]")) return;
+        const range=native.getRangeAt(0);
+        if(!container.contains(range.commonAncestorContainer) || !usesReportSelection(range,container))return;
+        try {
+          const next=capturePublicSelection(container,source,blocks,native);
+          if(next && next.target.anchor!==selected?.target.anchor)capture();
+        } catch { capture(); }
+      },150);
+    }
+    document.addEventListener("selectionchange",changed);
+    return ()=>{window.clearTimeout(timer);document.removeEventListener("selectionchange",changed);};
+  },[enabled,identity,blocks,selected]);
+
   async function verify() {
     if (!workbenchEnabled) return;
     if (!active || !api || !state?.session) { setMessage("请先登录工作台再核验原文"); return; }
@@ -169,8 +195,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     } catch { if (token === generation.current) setMessage("复制失败，请允许剪贴板访问后重试"); }
   }
   const login = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
-  const mirrorHref = login ? `${new URL(login).origin}/#/${source.kind === "daily" ? "reports" : "topics"}/${source.id}?version=${source.version}${source.surface === "analysis" ? "&view=analysis-source" : source.kind === "topic" ? "&view=report" : ""}` : undefined;
-  return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} onPointerUp={event => {
+  const mirrorHref = login ? `${new URL(login).origin}/#/${source.kind === "page" ? "feedback-source" : source.kind === "daily" ? "reports" : "topics"}/${source.id}?version=${source.version}${source.surface === "analysis" ? "&view=analysis-source" : source.kind === "topic" ? "&view=report" : ""}` : undefined;
+  return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} data-feedback-day={source.kind === "daily" ? source.id : undefined} data-feedback-version={source.kind === "daily" ? source.version : undefined} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {
     if (event.key === "Escape") {
