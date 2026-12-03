@@ -334,3 +334,36 @@ def test_public_page_media_and_table_context_are_pinned_to_sealed_bytes(tmp_path
     metadata.update(size=len(raw) + 1, sha256=hashlib.sha256(raw + b" ").hexdigest())
     with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
         resolver.resolve(target)
+
+
+def test_edited_page_resolves_each_quote_only_in_its_published_version(tmp_path):
+    folder = tmp_path / "feedback-pages" / "documents"
+    folder.mkdir(parents=True)
+    files = {}
+    targets = []
+    route = "/topics/feedback-acceptance"
+    for text in ("首版结论", "修订结论"):
+        document = {
+            "page": "topics-feedback-acceptance",
+            "route": route,
+            "title": "专题",
+            "blocks": [{"text": text, "context": "专题"}],
+        }
+        raw = json.dumps(document, ensure_ascii=False).encode()
+        version = hashlib.sha256(raw).hexdigest()
+        path = folder / f"{version}.json"
+        path.write_bytes(raw)
+        files[path.relative_to(tmp_path).as_posix()] = {"sha256": version, "size": len(raw)}
+        (folder.parent / "index.json").write_text(json.dumps({route: version}), encoding="utf-8")
+        targets.append(
+            {
+                "dailyReportId": f"page:topics-feedback-acceptance@{version}",
+                "anchor": anchor("/blocks/0", 0, 4),
+            }
+        )
+
+    resolver = PublicSourceResolver(SimpleNamespace(directory=tmp_path, files=files))
+    for target, excerpt in zip(targets, ("首版结论", "修订结论"), strict=True):
+        assert resolver.resolve(target, excerpt)["highlightText"] == excerpt
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(targets[0], "修订结论")

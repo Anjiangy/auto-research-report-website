@@ -7,6 +7,7 @@ import { build, preview } from "vite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
+import { readerInputs } from "./public-feedback-release.mjs";
 
 const dir = fileURLToPath(new URL("../public/feedback-pages/", import.meta.url));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -21,6 +22,7 @@ async function immutable(folder, extension, bytes) {
   }
   return digest;
 }
+const inputs = await readerInputs();
 const staging = await mkdtemp(join(tmpdir(), "public-feedback-"));
 let server, browser;
 try {
@@ -195,11 +197,15 @@ try {
   }
   if (index["/reports/" + Object.keys(catalog.days).sort().at(-1)])
     index["/reports/latest"] = index["/reports/" + Object.keys(catalog.days).sort().at(-1)];
-  await writeFile(
-    dir + "index." + process.pid + ".tmp",
-    JSON.stringify(Object.fromEntries(Object.entries(index).sort()), null, 2) + "\n",
-  );
-  await rename(dir + "index." + process.pid + ".tmp", dir + "index.json");
+  if (inputs !== await readerInputs()) throw Error("Public inputs changed during capture; rerun the publisher.");
+  const indexBytes = JSON.stringify(Object.fromEntries(Object.entries(index).sort()), null, 2) + "\n";
+  const receipt = JSON.stringify({ inputs, index: sha(indexBytes) }, null, 2) + "\n";
+  // The build checks the pair, so an interrupted publication cannot pass as complete.
+  for (const [name, bytes] of [["index", indexBytes], ["release", receipt]]) {
+    const tmp = dir + name + "." + process.pid + ".tmp";
+    await writeFile(tmp, bytes);
+    await rename(tmp, dir + name + ".json");
+  }
   console.log(Object.keys(index).length + " public reader views published");
 } finally {
   await browser?.close();

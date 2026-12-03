@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronUp, Link2, MessageSquareText } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { FeedbackSubmission } from "./SelectionFeedback";
@@ -132,7 +133,38 @@ export function PageContentFeedback() {
   const [imageOffer, setImageOffer] = useState<Element>();
   const chooseImage = useRef<(image: Element) => void>(() => {});
   const trigger = useRef<HTMLButtonElement>(null);
+  const endpoint = useRef<Range | Element>(undefined);
+  const [position, setPosition] = useState<{ left: number; top: number }>();
+  useLayoutEffect(() => {
+    if (!host || open || (!candidate && !notice)) return;
+    function place() {
+      const anchor = endpoint.current;
+      const button = trigger.current;
+      if (!anchor || !button) return;
+      const rect = anchor.getBoundingClientRect();
+      const { width, height } = button.getBoundingClientRect();
+      const gap = 6;
+      const edge = 8;
+      const maxLeft = document.documentElement.clientWidth - width - edge;
+      const maxTop = window.innerHeight - height - edge;
+      const beside = rect.right + gap + width <= document.documentElement.clientWidth - edge;
+      const top = beside ? rect.top : rect.bottom + gap <= maxTop ? rect.bottom + gap : rect.top - height - gap;
+      setPosition({
+        left: Math.max(edge, Math.min(beside ? rect.right + gap : rect.right - width, maxLeft)),
+        top: Math.max(edge, Math.min(top, maxTop)),
+      });
+    }
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [host, candidate, notice, open]);
   useEffect(() => {
+    endpoint.current = undefined;
+    setPosition(undefined);
     setCandidate(undefined);
     setOpen(false);
     setNotice("");
@@ -187,6 +219,14 @@ export function PageContentFeedback() {
         setCandidate(undefined);
         setNotice("");
         return;
+      }
+      if (range && s?.focusNode) {
+        const caret = range.cloneRange();
+        caret.setStart(s.focusNode, s.focusOffset);
+        caret.collapse(true);
+        endpoint.current = caret.getClientRects().length ? caret : range.cloneRange();
+      } else {
+        endpoint.current = graphic;
       }
       const serial = ++generation;
       const rendered = pageBlocks(root);
@@ -419,15 +459,20 @@ export function PageContentFeedback() {
       className="page-feedback-tools"
       data-page-feedback=""
       data-selection-ignore="true"
+      style={!open && position ? { ...position, right: "auto" } : undefined}
       aria-label="页面内容反馈"
     >
       <button type="button" ref={trigger} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <MessageSquareText size={16} aria-hidden="true" />
         {candidate?.media || candidate?.imageUrl ? "图片反馈" : "选文反馈"}
       </button>
       <div hidden={!open} className="page-feedback-panel">
-        <button type="button" onClick={() => setOpen(false)}>
-          收起
-        </button>
+        <div className="page-feedback-heading">
+          <strong>内容反馈</strong>
+          <button type="button" onClick={() => { setOpen(false); trigger.current?.focus({ preventScroll: true }); }}>
+            <ChevronUp size={15} aria-hidden="true" /> 收起
+          </button>
+        </div>
         {notice && <p role="status">{notice}</p>}
         {!candidate && pageChoice && (
           <button
@@ -443,7 +488,7 @@ export function PageContentFeedback() {
         )}
         {candidate && selection && (
           <>
-            <small>{candidate.context}</small>
+            {candidate.context && <small className="page-feedback-context">{candidate.context}</small>}
             {candidate.imageUrl && (
               <p>
                 反馈将关联此图片的发布地址和图注。
@@ -474,7 +519,7 @@ export function PageContentFeedback() {
                 }
               }}
             >
-              复制定位
+              <Link2 size={15} aria-hidden="true" /> 复制定位
             </button>
             {copyResult && <small role="status">{copyResult}</small>}
             {!workbench ? (

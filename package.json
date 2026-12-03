@@ -14,6 +14,8 @@
     "check:topic-survey": "node scripts/check-topic-surveys.mjs",
     "predev": "npm run check:topic-survey && node scripts/prepare-catalog.mjs && npm run check:group-mods",
     "pretest": "npm run check:topic-survey && node scripts/prepare-catalog.mjs && npm run check:group-mods",
+    "test:feedback-publication": "node --test scripts/tests/public-feedback-publication.node.mjs",
+    "prepare:feedback": "npm run freeze:analysis && npm run freeze:pages && node scripts/check-public-pages.mjs",
     "freeze:pages": "node scripts/freeze-public-pages.mjs",
     "freeze:analysis": "node scripts/freeze-analysis-text.mjs --write",
     "prebuild": "node scripts/check-public-pages.mjs && node scripts/freeze-analysis-text.mjs && npm run check:topic-survey && node scripts/prepare-catalog.mjs && npm run check:group-mods",

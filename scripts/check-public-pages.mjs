@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
+
+import { verifyReaderRelease } from "./public-feedback-release.mjs";
 
 const root = new URL("../public/feedback-pages/", import.meta.url);
-const index = JSON.parse(await readFile(new URL("index.json", root), "utf8"));
+const indexBytes = await readFile(new URL("index.json", root));
+await verifyReaderRelease(indexBytes);
+const index = JSON.parse(indexBytes);
 const hash = /^[a-f0-9]{64}$/;
 const checkedMedia = new Set();
 async function verified(relative, expected) {
@@ -19,7 +23,15 @@ for (const [day, record] of Object.entries(catalog.days)) {
   for (const version of record.versions) required.push("/reports/" + day + "?version=" + version.sha256);
 }
 const topics = JSON.parse(await readFile(new URL("../word-reports/topics.json", root), "utf8"));
-for (const topic of topics.topics) required.push("/topics/" + topic.id);
+for (const topic of topics.topics) {
+  const path = "/topics/" + topic.id;
+  required.push(path);
+  if (!topic.report) continue;
+  const folder = new URL("../word-reports/topic-reports/" + topic.id + "/", root);
+  for (const version of await readdir(folder)) {
+    if (hash.test(version)) required.push(path + "?view=report&version=" + version);
+  }
+}
 for (const route of required) {
   if (!Object.hasOwn(index, route)) throw Error("Missing public feedback view: " + route);
 }
