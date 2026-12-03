@@ -16,6 +16,7 @@ import PublicContentSelection from "./PublicContentSelection";
 import {
   byteHash,
   graphicFingerprint,
+  feedbackGraphicAt,
   matchPageRange,
   pageBlocks,
   publicPageRoot,
@@ -278,7 +279,7 @@ export function PageContentFeedback() {
       window.clearTimeout(timer);
       const s = window.getSelection(),
         range = s?.rangeCount ? s.getRangeAt(0) : undefined;
-      const image = target.closest("img,svg,canvas");
+      const image = feedbackGraphicAt(target, event);
       if (s && !s.isCollapsed && range && root.contains(range.commonAncestorContainer)) {
         const card = target.closest("button.acl-summary-card");
         if (card && card.contains(range.commonAncestorContainer)) draggedButton = card;
@@ -314,7 +315,7 @@ export function PageContentFeedback() {
       const target = event.target instanceof Element ? event.target : null;
       if (!target || target.closest("[data-page-feedback]")) return;
       const image =
-        target.closest("img,svg[role=img],figure svg,canvas") ??
+        feedbackGraphicAt(target, event) ??
         (event.type === "focusin" ? target.querySelector("img,svg[role=img]") : null);
       const root = publicPageRoot();
       if (!root || !image || !root.contains(image) || image.closest("nav,[aria-hidden=true]")) return;

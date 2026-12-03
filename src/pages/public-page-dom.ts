@@ -70,6 +70,30 @@ export function usesReportSelection(range: Range, root: Element) {
   );
 }
 
+export function feedbackGraphicAt(target: Element, event: Event): Element | null {
+  const direct = target.closest("img,svg,canvas");
+  if (direct) {
+    const rect = direct.getBoundingClientRect();
+    return rect.width >= 28 && rect.height >= 24 && !direct.closest('[aria-hidden="true"]') ? direct : null;
+  }
+  if (!(event instanceof MouseEvent)) return null;
+  // Read-only charts can deliberately send pointer events to a containing layer.
+  const container = target.closest("figure") ?? target.parentElement ?? target;
+  for (const image of container.querySelectorAll("img,svg[role=img],canvas")) {
+    const box = image.getBoundingClientRect();
+    if (
+      box.width >= 28 &&
+      box.height >= 24 &&
+      event.clientX >= box.left &&
+      event.clientX <= box.right &&
+      event.clientY >= box.top &&
+      event.clientY <= box.bottom
+    )
+      return image;
+  }
+  return null;
+}
+
 export function publicPageRoot(): Element | null {
   const root = document.getElementById("main-content");
   return root?.querySelector("dialog[open], [role=dialog][aria-modal=true]") ?? root;

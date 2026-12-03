@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from "vitest";
-import { matchPageRange, pageBlocks, publicPageRoute } from "./public-page-dom";
+import { feedbackGraphicAt, matchPageRange, pageBlocks, publicPageRoute } from "./public-page-dom";
 import { encodePublicAnchor, publicSelectionPath } from "./public-content-source";
 import { safeNextPath } from "./workbench-navigation";
 
@@ -38,4 +38,13 @@ it("keeps public evidence views distinct and excludes private routes", () => {
     anchor: encodePublicAnchor("/blocks/1", 0, 3),
   });
   expect(safeNextPath(path)).toBe(path);
+});
+
+it("selects a read-only SVG through its hit-testing layer", () => {
+  document.body.innerHTML = '<figure><svg role="img"></svg><span>中心标签</span></figure>';
+  const svg = document.querySelector("svg")!;
+  svg.getBoundingClientRect = () => new DOMRect(5, 5, 100, 100);
+  const target = document.querySelector("span")!;
+  expect(feedbackGraphicAt(target, new MouseEvent("pointerup", { clientX: 12, clientY: 20 }))).toBe(svg);
+  expect(feedbackGraphicAt(target, new MouseEvent("pointerup", { clientX: 200, clientY: 200 }))).toBeNull();
 });
