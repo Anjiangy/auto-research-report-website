@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { loginRouteFor } from "./workbench-navigation";
-import type { PublicSelection } from "./public-content-source";
+import { publicSelectionPath, type PublicSelection } from "./public-content-source";
 import { WorkbenchError, type WorkbenchApi } from "./workbench-api";
 import type { CreationReceipt, Evaluation } from "./content-feedback-types";
 import "./content-feedback.css";
@@ -108,13 +108,14 @@ export function FeedbackSubmission({ api, owner, selection }: {
 }
 
 export function SelectionFeedback({ selection, preview }: { selection: PublicSelection; preview: boolean }) {
-  const state = useWorkbenchSession(), location = useLocation();
-  const [open, setOpen] = useState(false);
+  const state = useWorkbenchSession();
+  const [panel, setPanel] = useState<"initial" | "open" | "closed">("initial");
+  const open = panel === "open";
   return <div className="selection-feedback">
-    <button type="button" aria-expanded={open} onClick={() => setOpen(v => !v)}>反馈</button>
-    {open && (preview ? <p>公开预览仅展示选文。真实提交请进入工作台。</p>
-      : !state?.session ? <Link to={loginRouteFor(location.pathname, location.search)}>登录后反馈</Link>
+    <button type="button" aria-expanded={open} onClick={() => setPanel(open ? "closed" : "open")}>反馈</button>
+    {panel !== "initial" && <div hidden={!open}>{preview ? <p>公开预览仅展示选文。真实提交请进入工作台。</p>
+      : !state?.session ? <Link to={loginRouteFor(publicSelectionPath(selection.target))}>登录后反馈</Link>
       : state.session.member.role === "viewer" ? <p>当前账号仅可查看。</p>
-      : <FeedbackSubmission api={state.api} owner={state.session.member.user_id} selection={selection} />)}
+      : <FeedbackSubmission api={state.api} owner={state.session.member.user_id} selection={selection} />}</div>}
   </div>;
 }

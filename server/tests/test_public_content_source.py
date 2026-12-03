@@ -72,6 +72,27 @@ def test_shared_positions(row):
     assert result["highlightText"] == row["exact"]
 
 
+@pytest.mark.parametrize("row", GOLDEN["ranges"])
+def test_multi_paragraph_ranges(row):
+    first, last = quote(row["first"], safe=""), quote(row["last"], safe="")
+
+    def resolve(a, start, b, end, exact=None):
+        anchor = f"pub-sel:v2?ptr={a}&s={start}&to={b}&e={end}"
+        return resolve_document(identity(row["kind"]), anchor, GOLDEN[row["kind"]], exact)
+
+    snapshot = resolve(first, row["start"], last, row["end"], row["exact"])
+    assert snapshot["endBlockPointer"] == row["last"]
+    assert snapshot["highlightText"] == row["exact"]
+    for a, start, b, end, exact in [
+        (last, 0, first, 1, None),
+        (first, 999, last, 1, None),
+        (first, 0, last, 999, None),
+        (first, row["start"], last, row["end"], "省略中间段"),
+    ]:
+        with pytest.raises(SourceResolutionError):
+            resolve(a, start, b, end, exact)
+
+
 @pytest.mark.parametrize(
     "suffix", ["&pre=secret", "&suf=secret", "&exact=secret", "&s=2", "&unknown=1", "\n"]
 )

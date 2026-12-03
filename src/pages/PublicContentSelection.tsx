@@ -1,42 +1,34 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { codePointOffsetToUtf16Offset } from "./WorkbenchReportSelection";
+import { domBoundary, paragraphRange, paragraphText } from "./public-selection-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { SelectionFeedback } from "./SelectionFeedback";
 import { workbenchLoginEntry } from "./workbench-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
-import { capturePublicSelection, PUBLIC_PROJECTION, publicSelectionPath, resolvePublicSelection, sourceIdentity,
+import { capturePublicSelection, PUBLIC_PROJECTION, publicSelectionPath, resolvePublicSelection, selectionKeys, sourceIdentity,
   type PublicProjection, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import "./public-content-selection.css";
 
 /** Never mutate React's DOM with mark wrappers. Use a browser Range for replay. */
 export function revealPublicSelection(container: HTMLElement, selected: PublicSelection, blocks?: PublicProjection): boolean {
-  const block = [...container.querySelectorAll<HTMLElement>("[data-report-pointer]")]
-    .find(node => node.dataset.reportPointer === selected.blockPointer);
-  if (!block) return false;
-  const nodes: Text[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === 1 && (node as Element).getAttribute("data-selection-ignore") === "true") return;
-    if (node.nodeType === 3) nodes.push(node as Text);
-    else node.childNodes.forEach(walk);
-  };
-  walk(block);
-  const text = nodes.map(n => n.data).join("");
-  if (blocks && text !== blocks.get(selected.blockPointer)) return false;
-  const start = codePointOffsetToUtf16Offset(text, selected.start), end = codePointOffsetToUtf16Offset(text, selected.end);
-  if (text.slice(start, end) !== selected.highlightText) return false;
-  const range = container.ownerDocument.createRange();
-  let offset = 0, started = false, ended = false;
+  const nodes = paragraphRange(container, selected.blockPointer, selected.endBlockPointer ?? selected.blockPointer);
+  if (!nodes.length) return false;
+  if (blocks) {
+    const keys = selectionKeys(blocks, selected.blockPointer, selected.endBlockPointer);
+    if (keys.length !== nodes.length || nodes.some((node,i) => node.dataset.reportPointer !== keys[i] || paragraphText(node) !== blocks.get(keys[i]))) return false;
+  }
+  const pieces = nodes.map((node, i) => Array.from(paragraphText(node)).slice(i === 0 ? selected.start : 0, i === nodes.length - 1 ? selected.end : undefined).join(""));
+  if (pieces.join("\n") !== selected.highlightText) return false;
+  const start = domBoundary(nodes[0], selected.start), end = domBoundary(nodes[nodes.length - 1], selected.end);
+  if (!start || !end) return false;
   for (const node of nodes) {
-    if (!started && start < offset + node.length) { range.setStart(node, start - offset); started = true; }
-    if (!ended && end <= offset + node.length) { range.setEnd(node, end - offset); ended = true; break; }
-    offset += node.length;
+    for (let parent: HTMLElement | null = node; parent && parent !== container; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
+    }
   }
-  if (!started || !ended) return false;
-  for (let node: HTMLElement | null = block; node; node = node.parentElement) {
-    if (node.tagName === "DETAILS") (node as HTMLDetailsElement).open = true;
-  }
-  block.scrollIntoView?.({ block: "center" });
+  const range = container.ownerDocument.createRange();
+  range.setStart(...start); range.setEnd(...end);
+  nodes[0].scrollIntoView?.({ block: "center" });
   const selection = container.ownerDocument.defaultView?.getSelection();
   selection?.removeAllRanges(); selection?.addRange(range);
   return true;
@@ -146,7 +138,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       setSelected(next); callbacks.current.onSelectionChange?.(next);
       const selection = window.getSelection();
       setMessage(!next && selection && !selection.isCollapsed && root.current.contains(selection.anchorNode)
-        ? "请在同一段支持选取的正文中选择文字" : "");
+        ? "请从可选正文开始和结束，可连续跨段选择" : "");
     } catch (error) { setSelected(null); callbacks.current.onSelectionChange?.(null); setMessage((error as Error).message); }
   }
   async function verify() {
@@ -182,7 +174,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       if (railWidth === null && compactExpanded) collapse();
       else dismiss();
     }
-    else if (event.shiftKey && event.key.startsWith("Arrow")) capture();
+    else if (event.shiftKey && event.key.startsWith("Arrow") && !(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }}>
     {!enabled && mirrorHref && <p data-selection-ignore="true"><a href={mirrorHref}>去工作台选取原文</a></p>}
     <div className="public-selection-body">{children}</div>
@@ -206,7 +198,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
             {railWidth === null && <button type="button" disabled={!panelOpen} onClick={collapse}>收起</button>}
             <button type="button" disabled={!panelOpen} onClick={dismiss}>取消</button>
           </div>
-          {active && panelOpen && <SelectionFeedback key={identity + active.target.anchor + (state?.session?.member?.user_id ?? "")} selection={active} preview={previewOnly} />}
+          {active && <SelectionFeedback key={identity + active.target.anchor + (state?.session?.member?.user_id ?? "")} selection={active} preview={previewOnly} />}
           {previewOnly && <p>选文预览：可复制定位链接；后台核验与保存暂不可用。</p>}
           <p role="status">{toolsContent?.busy ? "正在核验原文…" : toolsContent?.message}</p>
         </div>

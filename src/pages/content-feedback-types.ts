@@ -20,7 +20,7 @@ export type FeedbackDetail = FeedbackRecord & Evaluation & {
     target: Pick<PublicTarget, "dailyReportId" | "anchor">;
     highlightText: string;
     projectionVersion: string;
-    blockPointer: string;
+    blockPointer: string; endBlockPointer?: string;
     start: number;
     end: number;
     artifactSha256: string;

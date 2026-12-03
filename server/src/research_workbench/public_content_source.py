@@ -45,24 +45,39 @@ def parse_source_identity(identity):
 def decode_public_anchor(anchor):
     if not isinstance(anchor, str) or len(anchor) > 1000:
         raise SourceResolutionError("invalid_anchor")
-    match = re.fullmatch(r"pub-sel:v1\?ptr=([^&]+)&s=(0|[1-9][0-9]*)&e=([1-9][0-9]*)", anchor)
-    if not match:
+    match = re.fullmatch(
+        r"pub-sel:v1\?ptr=([^&]+)&s=(0|[1-9][0-9]{0,15})&e=([1-9][0-9]{0,15})", anchor
+    )
+    if match:
+        first, start, end = match.groups()
+        last = None
+    else:
+        match = re.fullmatch(
+            r"pub-sel:v2\?ptr=([^&]+)&s=(0|[1-9][0-9]{0,15})&to=([^&]+)&e=(0|[1-9][0-9]{0,15})",
+            anchor,
+        )
+        if not match:
+            raise SourceResolutionError("invalid_anchor")
+        first, start, last, end = match.groups()
+
+    def pointer(encoded):
+        try:
+            value = unquote(encoded, errors="strict")
+        except UnicodeDecodeError:
+            raise SourceResolutionError("invalid_anchor") from None
+        if (
+            not re.fullmatch(
+                r"/(?:[A-Za-z]+|0|[1-9][0-9]*)(?:/(?:[A-Za-z]+|0|[1-9][0-9]*))*", value
+            )
+            or quote(value, safe="") != encoded
+        ):
+            raise SourceResolutionError("invalid_anchor")
+        return value
+
+    start, end = int(start), int(end)
+    if max(start, end) > 9007199254740991 or (last is None and start >= end) or first == last:
         raise SourceResolutionError("invalid_anchor")
-    encoded, first, last = match.groups()
-    if len(first) > 16 or len(last) > 16:
-        raise SourceResolutionError("invalid_anchor")
-    try:
-        pointer = unquote(encoded, errors="strict")
-    except UnicodeDecodeError:
-        raise SourceResolutionError("invalid_anchor") from None
-    start, end = int(first), int(last)
-    if (
-        not re.fullmatch(r"/(?:[A-Za-z]+|0|[1-9][0-9]*)(?:/(?:[A-Za-z]+|0|[1-9][0-9]*))*", pointer)
-        or quote(pointer, safe="~()*!.'-") != encoded
-        or not 0 <= start < end <= 9007199254740991
-    ):
-        raise SourceResolutionError("invalid_anchor")
-    return pointer, start, end
+    return pointer(first), start, pointer(last) if last else None, end
 
 
 def _parts(parts, *, strip_label=False):
@@ -80,7 +95,16 @@ def project_daily(report):
             if block["kind"] == "paragraph":
                 blocks[pointer + "/parts"] = _parts(block["parts"])
             elif block["kind"] == "entry":
-                for p, parts in enumerate(block["paragraphs"]):
+                # The daily reader moves source rows into the entry footer.
+                def is_source(row):
+                    parts = row[1]
+                    return bool(
+                        parts
+                        and not parts[0].get("url")
+                        and re.match(r"^(?:来源|参考来源)[：:]", parts[0]["text"])
+                    )
+
+                for p, parts in sorted(enumerate(block["paragraphs"]), key=is_source):
                     blocks[f"{pointer}/paragraphs/{p}"] = _parts(parts, strip_label=True)
     return blocks
 
@@ -108,24 +132,40 @@ def resolve_document(identity, anchor, document, expected_text=None):
         kind == "topic" and document.get("version") != version
     ):
         raise SourceResolutionError("version_mismatch")
-    pointer, start, end = decode_public_anchor(anchor)
+    pointer, start, last, end = decode_public_anchor(anchor)
     blocks = project_daily(document) if kind == "daily" else project_topic(document)
-    text = blocks.get(pointer)
-    if text is None or end > len(text):
+    if pointer not in blocks or (last or pointer) not in blocks:
         raise SourceResolutionError("position_mismatch")
-    excerpt = text[start:end]
+    if start > len(blocks[pointer]) or end > len(blocks[last or pointer]):
+        raise SourceResolutionError("position_mismatch")
+    selected_keys = [pointer]
+    if last:
+        keys = list(blocks)
+        a, b = keys.index(pointer), keys.index(last)
+        if a >= b:
+            raise SourceResolutionError("position_mismatch")
+        selected_keys = keys[a : b + 1]
+        pieces = [
+            blocks[pointer][start:],
+            *(blocks[k] for k in keys[a + 1 : b]),
+            blocks[last][:end],
+        ]
+        excerpt = "\n".join(pieces)
+    else:
+        excerpt = blocks[pointer][start:end]
     # ECMAScript trim whitespace; do not use Python's broader str.isspace set.
     if re.fullmatch(SPACE, excerpt) or len(excerpt) > 20000:
         raise SourceResolutionError("invalid_excerpt")
     if expected_text is not None and excerpt != expected_text:
         raise SourceResolutionError("quote_mismatch")
-    if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+    if any(re.search(r"[\ud800-\udfff]", blocks[key]) for key in selected_keys):
         raise SourceResolutionError("invalid_unicode")
     return {
         "target": {"dailyReportId": identity, "anchor": anchor},
         "highlightText": excerpt,
         "projectionVersion": PUBLIC_PROJECTION,
         "blockPointer": pointer,
+        **({"endBlockPointer": last} if last else {}),
         "start": start,
         "end": end,
     }

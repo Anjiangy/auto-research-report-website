@@ -18,7 +18,8 @@ from research_workbench.feedback_store import FeedbackError, FeedbackStore
 BASE = "/api/feedback/v1"
 
 
-def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypatch):
+@pytest.mark.parametrize("multiline", [False, True])
+def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypatch, multiline):
     _, target, file, static = sealed
     web = tmp_path / "published"
     web_build(web, {file.relative_to(static.directory).as_posix(): file.read_bytes()})
@@ -39,6 +40,12 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
         "reason": "other",
         "note": "原始说明",
     }
+    if multiline:
+        body["target"] = {
+            **target,
+            "anchor": "pub-sel:v2?ptr=%2Fintro%2F0&s=3&to=%2Fsections%2F0%2Fblocks%2F0%2Fparts&e=2",
+        }
+        body["highlightText"] = "保留换行\n普通"
     headers = {"Idempotency-Key": "client-request"}
 
     def submit(**changes):
@@ -97,7 +104,8 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
     }
     own = api.request("GET", detail).json()
     assert set(own) == fields
-    assert set(own["snapshot"]) == {
+    assert own["snapshot"]["highlightText"] == body["highlightText"]
+    assert set(own["snapshot"]) == ({"endBlockPointer"} if multiline else set()) | {
         "target",
         "highlightText",
         "projectionVersion",
