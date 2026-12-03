@@ -10,7 +10,7 @@ import { specDecProblems } from "./specdec-analysis";
 import { graphSections, projectAnalysis, specSections } from "./analysis-text";
 import { encodePublicAnchor, publicSelectionPath } from "./public-content-source";
 import { paragraphText } from "./public-selection-dom";
-import versions from "./analysis-text-versions.json";
+import versions from "./analysis-text-versions";
 
 afterEach(cleanup);
 it.each([

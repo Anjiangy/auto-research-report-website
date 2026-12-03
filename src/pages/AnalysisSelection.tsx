@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import PublicContentSelection from "./PublicContentSelection";
 import { analysisPointer, projectAnalysis, type AnalysisText, type AnalysisSection } from "./analysis-text";
-import versions from "./analysis-text-versions.json";
+import versions from "./analysis-text-versions";
 
 export type AnalysisTopic = keyof typeof versions;
 export function AnalysisSelection({ topic, sections, version = versions[topic], children }: {

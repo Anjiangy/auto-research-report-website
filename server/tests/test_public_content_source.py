@@ -128,13 +128,16 @@ def sealed(tmp_path):
     return PublicSourceResolver(static), target, file, static
 
 
-@pytest.mark.parametrize("topic", ["aclgraph", "inference-diagnosis", "speculative-decoding"])
-def test_published_analysis_uses_website_snapshot_even_with_live_reports(tmp_path, topic):
-    repo = Path(__file__).resolve().parents[2]
-    index = json.loads((repo / "src/pages/analysis-text-versions.json").read_bytes())
-    version = index[topic]
+@pytest.mark.parametrize(
+    "artifact",
+    sorted((Path(__file__).resolve().parents[2] / "public/analysis-text").glob("*/*.json")),
+    ids=lambda artifact: artifact.parent.name + "-" + artifact.stem[:8],
+)
+def test_published_analysis_uses_website_snapshot_even_with_live_reports(tmp_path, artifact):
+    topic = artifact.parent.name
+    version = artifact.stem
     path = f"analysis-text/{topic}/{version}.json"
-    raw = (repo / "public" / path).read_bytes()
+    raw = artifact.read_bytes()
     quote = json.loads(raw)["sections"][0]["groups"][2]["paragraphs"][0][:12]
     file = tmp_path / path
     file.parent.mkdir(parents=True)
