@@ -46,6 +46,7 @@ sequenceDiagram
   target: { dailyReportId: string, anchor: string, title?: string },
   highlightText: string,
   blockPointer: string,
+  endBlockPointer?: string, // 跨段选区的末段
   start: number,
   end: number
 }
@@ -57,7 +58,7 @@ sequenceDiagram
 - 专题：`topic:aclgraph@<64位小写版本哈希>`。
 - anchor：`pub-sel:v1?ptr=%2Fsections%2F0%2Fparagraphs%2F0&s=3&e=5`。
 
-跨段定位使用 \`pub-sel:v2?ptr=%2Fabstract&s=2&to=%2Fsections%2F0%2Fparagraphs%2F1&e=3\`。首尾指针是同一固定版本内的不同段落，两个偏移分别相对首段、末段。服务端独立取出首段尾部、全部中间正文和末段头部，段间以一个 LF 连接，合计上限 20000 个 Unicode 码点。日报条目的来源段落按阅读页顺序排在条目末尾，各段保留原 JSON 指针。标题、操作按钮等未纳入正文投影的文字不计入摘录。若折叠或筛选造成中间正文不可见，读者须展开或清除筛选后重选。v2 快照另含 \`endBlockPointer\`，单段继续生成 v1，已有单段反馈可照常编辑和定位。
+跨段定位使用 `pub-sel:v2?ptr=%2Fabstract&s=2&to=%2Fsections%2F0%2Fparagraphs%2F1&e=3`。首尾指针是同一固定版本内的不同段落，两个偏移分别相对首段、末段。服务端独立取出首段尾部、全部中间正文和末段头部，段间以一个 LF 连接，合计上限 20000 个 Unicode 码点。日报条目的来源段落按阅读页顺序排在条目末尾，各段保留原 JSON 指针。标题、操作按钮等未纳入正文投影的文字不计入摘录。若折叠或筛选造成中间正文不可见，读者须展开或清除筛选后重选。v2 快照另含 `endBlockPointer`，单段继续生成 v1，已有单段反馈可照常编辑和定位。
 
 anchor 最多 1000 字符，只含结构指针和位置，不含 `exact`、`pre`、`suf` 或任意扩展字段。原文只放在 Notes 已有的 `highlightText` 中。已有非规范旧 target 不做批量重写；新的 `daily:`、`topic:` 和 `pub-sel:` 命名空间必须接受严格核验。
 
