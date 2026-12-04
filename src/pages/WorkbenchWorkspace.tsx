@@ -147,7 +147,7 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
     </div>
     <WorkbenchWorkspaceResize width={sidebarWidth.width} onChange={sidebarWidth.change} />
     <main className="wb-content" aria-label="研究工作区">{deletionMessage && <Notice>{deletionMessage}</Notice>}
-      {invalid ? <Notice error>链接无效或当前账号无法访问。<button onClick={fresh}>返回工作区</button></Notice> : overview ? <WorkbenchReportOverview api={api} available={available} conversationId={selected} jobId={selectedJob} revision={revision} deletedReports={deletedReports}
+      {invalid ? <Notice error>链接无效，请返回工作区重新打开。<button onClick={fresh}>返回工作区</button></Notice> : overview ? <WorkbenchReportOverview api={api} available={available} conversationId={selected} jobId={selectedJob} revision={revision} deletedReports={deletedReports}
         onArchives={onArchives} onSource={choose} onOpen={(conversation, job) => navigate({ view: "reports", ...(conversation ? { conversation } : {}), job })} onClose={() => navigate({ view: "reports" })} />
         : isNew ? <CreateConversation api={api} available={available} draft={newDraft} onDraft={setNewDraft} project={newProject} onProject={setNewProject} projects={projects} onAddProject={addProject} projectCreationUnknown={projectCreationUnknown}
           operation={createOp} onOperation={setCreateOp} onCreated={(conversation, draft) => { setItems(old => [conversation, ...old.filter(item => item.id !== conversation.id)]); setDrafts(old => ({ ...old, [conversation.id]: draft })); setCurrent(conversation); choose(conversation.id); void generate(conversation.id, draft); }} />
