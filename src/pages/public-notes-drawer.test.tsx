@@ -8,12 +8,13 @@ const mocks = vi.hoisted(() => ({
   listItems: vi.fn(),
   upsertItem: vi.fn(),
   deleteItem: vi.fn(),
+  session: { current: null as null | { member: { role: string } } },
 }));
 
 vi.mock("./WorkbenchSession", () => ({
   useWorkbenchSession: () => ({
     api: { marker: "test-api" },
-    session: { member: { role: "researcher" } },
+    session: mocks.session.current,
     onClearMemory: () => () => {},
   }),
 }));
@@ -73,6 +74,7 @@ function receipt(status: string) {
 
 beforeEach(() => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  mocks.session.current = { member: { role: "researcher" } };
   mocks.listItems.mockReset().mockResolvedValue({ items: [storedNote()], nextCursor: null, hasMore: false });
   mocks.upsertItem.mockReset().mockResolvedValue(receipt("applied"));
   mocks.deleteItem.mockReset().mockResolvedValue(receipt("deleted"));
@@ -118,5 +120,24 @@ describe("public notes drawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     expect(await screen.findByText(/重新加载最新版本/)).toBeTruthy();
     expect(screen.getByLabelText("自写笔记正文")).toBeTruthy();
+  });
+
+  it("lets a signed-out visitor close the drawer and reflow the article", async () => {
+    mocks.session.current = null;
+    render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "笔记" }));
+    expect(await screen.findByText(/后使用笔记/)).toBeTruthy();
+    await waitFor(() => expect(document.body.classList.contains("public-notes-open")).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "返回阅读" }));
+    await waitFor(() => expect(document.body.classList.contains("public-notes-open")).toBe(false));
+    expect(screen.getByRole("button", { name: "笔记" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes on Escape and keeps the page class in sync", async () => {
+    render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "笔记" }));
+    await waitFor(() => expect(document.body.classList.contains("public-notes-open")).toBe(true));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.body.classList.contains("public-notes-open")).toBe(false));
   });
 });

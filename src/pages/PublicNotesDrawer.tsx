@@ -136,6 +136,23 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     if (selection) onSelectionHandled();
   }, [selection, onSelectionHandled]);
 
+  // Let the reading column reflow while the drawer is open (drawer z-index is
+  // above the sticky site header, so its close button stays reachable).
+  useEffect(() => {
+    if (!enabled) return;
+    document.body.classList.toggle("public-notes-open", open);
+    return () => { document.body.classList.remove("public-notes-open"); };
+  }, [enabled, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => { window.removeEventListener("keydown", onKeyDown); };
+  }, [open, close]);
+
   const startEdit = useCallback((view: PublicNoteView) => {
     setError(null);
     setOpen(true);
@@ -239,9 +256,10 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
           <button type="button" className="public-notes-close" onClick={close} aria-label="关闭笔记面板">×</button>
         </header>
         {!session ? (
-          <p className="public-notes-empty">
-            请先{login ? <a href={login}>登录工作台</a> : "在工作台登录"}后使用笔记。
-          </p>
+          <div className="public-notes-empty">
+            <p>请先{login ? <a href={login}>登录工作台</a> : "在工作台登录"}后使用笔记。</p>
+            <button type="button" className="public-notes-back" onClick={close}>返回阅读</button>
+          </div>
         ) : editor ? (
           <WorkbenchNoteEditor
             mode={editor.mode}

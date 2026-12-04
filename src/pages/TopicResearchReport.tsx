@@ -429,10 +429,10 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
       {!embedded && <details id="survey-appendix" tabIndex={-1} className="survey-details survey-appendix"><summary><span>取材证据附录</span><small>{topic.entries.length} 项归档线索 · 可筛选并回溯日报</small></summary><p className="survey-muted">关键词归类用于发现线索，部分条目可能仅间接相关；报告采用的证据以参考文献和正文引用为准。归档覆盖 {topic.coverage.firstDay} 至 {topic.coverage.lastDay}。</p><EvidenceList entries={topic.entries} labels={topic.labels} /></details>}
       <ReportJump id="survey-top">返回报告开头 ↑</ReportJump><footer className="survey-footer">专题报告是研究交付物。可供下游团队引用、评估与继续研究；研究结论随新证据修订。</footer>
     </article></div>
-    <PublicNotesDrawer source={{ kind: "topic", id: topic.id, version: report.version }} selection={noteSelection}
-      onSelectionHandled={() => setNoteSelection(null)} />
     </PublicContentSelection>
   );
+  const notesDrawer = <PublicNotesDrawer source={{ kind: "topic", id: topic.id, version: report.version }} selection={noteSelection}
+    onSelectionHandled={() => setNoteSelection(null)} />;
   const previousRevision = readingSurvey(topic)?.update.previousRevision;
 
   const updateDate = report.changelog[report.changelog.length - 1]?.date;
@@ -478,6 +478,7 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
         <ReportHistory topic={topic} report={report} current={current?.data} embedded requested={historyRequested} />
       </div>
     </details>
+    {notesDrawer}
   </div>;
 
   return <TopicDetailLayout
@@ -497,6 +498,7 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
         <div className="survey-toolbar">{modeSwitch}{downloads}</div><p className="survey-reading-note" role="status">{mode === "brief" ? "速读：保留摘要、路线比较与研究问题；8节分析可逐节展开。".replace("8", String(report.sections.length)) : "精读：展开全部技术分析；可随时单独折叠。"} 引用编号可跳转来源并返回引用位置。</p><p className="survey-artifact-note" role="status">{current?.error ?? (current?.data ? `已核对网页与冻结稿一致 · 修订 ${report.revision} · ${report.version.slice(0, 12)}。下载文件与此版本绑定。` : "正在核对网页内容与冻结稿；核验完成后提供下载。")}</p>
       </div>
       {body}
+      {notesDrawer}
     </div>
   </TopicDetailLayout>;
 }

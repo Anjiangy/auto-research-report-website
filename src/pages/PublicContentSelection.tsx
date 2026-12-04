@@ -202,7 +202,13 @@ export default function PublicContentSelection({ source, blocks, children, onSel
           <div className="public-selection-actions" role="group" aria-label="选文操作">
             {toolsContent?.selection && <>
               <button type="button" disabled={previewOnly || !panelOpen || busy || !callbacks.current.onAddNote}
-                onClick={() => toolsContent?.selection && callbacks.current.onAddNote?.(toolsContent.selection)}>添加笔记</button>
+                title={state?.session ? undefined : "登录工作台后即可保存笔记"}
+                onClick={() => {
+                  const pending = toolsContent?.selection;
+                  if (!pending) return;
+                  dismiss();
+                  callbacks.current.onAddNote?.(pending);
+                }}>{state?.session ? "添加笔记" : "登录后添加笔记"}</button>
               <button type="button" disabled={previewOnly || !panelOpen || busy} onClick={() => void verify()}>核验原文</button>
               <button type="button" aria-label="复制原文定位链接" disabled={!panelOpen} onClick={() => active && void copy(active.target)}>复制定位</button>
             </>}
