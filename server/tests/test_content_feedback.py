@@ -130,6 +130,7 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
         "owner",
         "internalNote",
         "decisionVersion",
+        "category",
     }
     assessment = {
         "expectedRevision": 1,
@@ -427,3 +428,147 @@ def test_journal_of_another_deployment_cannot_authorize_restore(tmp_path):
     shutil.copy2(unrelated.journal, store.journal)
     with pytest.raises(ValueError, match="matching current"):
         FeedbackStore(live, journal_dir)
+
+
+def test_review_batch_http_permissions_grouping_and_invalidation(
+    worlds, sealed, tmp_path, monkeypatch
+):
+    _, target, file, static = sealed
+    web = tmp_path / "published"
+    artifact = file.relative_to(static.directory)
+    web_build(web, {artifact.as_posix(): file.read_bytes()})
+    monkeypatch.setattr(
+        workbench,
+        "WorkbenchConfig",
+        partial(
+            workbench.WorkbenchConfig, web_dir=web, feedback_reviewer_ids=frozenset({harness.OWNER})
+        ),
+    )
+    api = worlds()
+    batches = BASE + "/review/batches"
+    batch = batches + "/c5675efc-a042-4b56-94b4-166a484b5879"
+    another = batches + "/ff71c7e4-754e-4274-8857-d6b19e0171b2"
+    assert api.client.get(batches).status_code == 401
+    assert api.request("PUT", batch, owner=harness.ADMIN).status_code == 403
+    assert api.request("PUT", batch).status_code == 409
+    ids = []
+    for n in range(3):
+        response = api.request(
+            "POST",
+            BASE + "/items",
+            headers={"Idempotency-Key": str(n)},
+            json={
+                "target": target,
+                "highlightText": "😀",
+                "rating": "problem",
+                "reason": "factual_error",
+                "note": "reader note",
+            },
+        )
+        assert response.status_code == 201
+        fid = response.json()["id"]
+        ids.append(fid)
+        decision = {
+            "expectedRevision": 1,
+            "status": "accepted",
+            "result": "checked",
+            "internalNote": "reviewer note",
+        }
+        if n < 2:
+            decision["category"] = "content_error"
+        assert (
+            api.request(
+                "POST", BASE + "/review/items/" + fid + "/decisions", json=decision
+            ).status_code
+            == 200
+        )
+        assert "category" not in api.request("GET", BASE + "/items/" + fid).json()
+    assert api.request("PUT", batch).status_code == 200
+    assert api.request("PUT", batch).status_code == 200
+    assert api.request("PUT", another).status_code == 409
+    assert api.request("GET", batches).json()["total"] == 1
+    assert api.request("GET", batch, owner=harness.OTHER).status_code == 403
+    report = api.request("GET", batch)
+    data = report.json()
+    assert data["originalCount"] == data["validCount"] == 2
+    assert len(data["groups"]) == 1
+    assert {r["id"] for r in data["groups"][0]["items"]} == set(ids[:2])
+    assert "reader note" not in report.text and "reviewer note" not in report.text
+    (web / artifact).unlink()
+    assert api.request("GET", batch).json()["validCount"] == 0
+    (web / artifact).write_bytes(file.read_bytes())
+    assert api.request("GET", batch).json()["validCount"] == 2
+    assert (
+        api.request(
+            "PATCH", BASE + "/items/" + ids[0], json={"expectedRevision": 1, "rating": "helpful"}
+        ).status_code
+        == 200
+    )
+    assert api.request("GET", batch).json()["validCount"] == 1
+    assert (
+        api.request(
+            "POST", BASE + "/items/" + ids[1] + "/withdraw", json={"expectedRevision": 1}
+        ).status_code
+        == 200
+    )
+    assert api.request("GET", batch).json()["groups"] == []
+    assert (
+        api.request("DELETE", BASE + "/items/" + ids[1] + "?expectedRevision=2").status_code == 204
+    )
+    assert api.request("GET", batch).json()["originalCount"] == 2
+
+
+def test_restoring_a_batch_cannot_undo_rerouting(tmp_path, sealed):
+    resolver, target, _, _ = sealed
+    store = FeedbackStore(tmp_path)
+    fid = store.create("owner", "key", target, "😀", "helpful", None, "", resolver)["id"]
+    store.assess("reviewer", fid, 1, "accepted", "result", "", 0, "quality_example", resolver)
+    decision = store.detail(fid, reviewer=True)["decisionVersion"]
+    store.freeze_batch("batch", resolver)
+    backup = tmp_path / "before-rerouting.db"
+    shutil.copyfile(store.path, backup)
+    store.assess("reviewer", fid, 1, "accepted", "layout issue", "", decision)
+    assert store.read_batch("batch", resolver)["validCount"] == 0
+    shutil.copyfile(backup, store.path)
+    restored = FeedbackStore(tmp_path)
+    assert restored.read_batch("batch", resolver)["groups"] == []
+    assert restored.detail(fid, reviewer=True)["category"] == "website"
+
+
+def test_concurrent_freezes_and_v2_upgrade_preserve_existing_feedback(tmp_path, sealed):
+    resolver, target, _, _ = sealed
+    store = FeedbackStore(tmp_path)
+    fid = store.create("owner", "key", target, "😀", "helpful", None, "", resolver)["id"]
+    # Reconstruct a pre-batch v2 database, including its real recovery cursor and receipt.
+    with store.transaction(write=True) as db:
+        for table in ["feedback_batch_members", "feedback_batches", "feedback_routes"]:
+            db.execute("DROP TABLE " + table)
+        db.execute("PRAGMA user_version=2")
+    store = FeedbackStore(tmp_path)
+    assert store.detail(fid, reviewer=True)["category"] == "website"
+    assert store.receipt("owner", "key")["id"] == fid
+    with pytest.raises(FeedbackError):
+        store.assess("reviewer", fid, 1, "accepted", "ok", "", 0, "content_error", resolver)
+    store.assess("reviewer", fid, 1, "accepted", "ok", "", 0, "quality_example", resolver)
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: store.freeze_batch("batch", resolver), range(2)))
+    assert responses == [{"id": "batch"}] * 2
+    assert store.list_batches()["total"] == 1
+    assert store.read_batch("batch", resolver)["validCount"] == 1
+
+
+def test_withdrawal_during_material_verification_prevents_freeze(tmp_path, sealed):
+    resolver, target, _, _ = sealed
+    store = FeedbackStore(tmp_path)
+    fid = store.create("owner", "key", target, "😀", "helpful", None, "", resolver)["id"]
+    store.assess("reviewer", fid, 1, "accepted", "example", "", 0, "quality_example", resolver)
+
+    class WithdrawDuringVerification:
+        def resolve(self, *args, **kwargs):
+            result = resolver.resolve(*args, **kwargs)
+            store.change("owner", fid, 1, "withdraw")
+            return result
+
+    with pytest.raises(FeedbackError, match="feedback_conflict"):
+        store.freeze_batch("batch", WithdrawDuringVerification())
+    assert store.list_batches()["total"] == 0

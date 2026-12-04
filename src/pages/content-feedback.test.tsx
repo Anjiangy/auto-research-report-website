@@ -5,6 +5,7 @@ import { EvaluationForm, FeedbackSubmission, emptyEvaluation } from "./Selection
 import { safeNextPath, siteLoginReturn } from "./workbench-navigation";
 
 import ContentFeedback from "./ContentFeedback";
+import ContentFeedbackBatches from "./ContentFeedbackBatches";
 import * as sessionModule from "./WorkbenchSession";
 import { MemoryRouter } from "react-router-dom";
 import { WorkbenchApi } from "./workbench-api";
@@ -155,4 +156,33 @@ it("shows the owner's server counts across pages and sends the lifecycle filter"
   await screen.findByText("有效 0 条 · 已撤回 2 条");
   expect(requested.map(url => [url.searchParams.get("state"), url.searchParams.get("offset")]))
     .toEqual([[null, "0"], [null, "25"], ["withdrawn", "0"]]);
+});
+
+it("retries freezing with the same batch ID and shows only currently usable references", async () => {
+  const api = new WorkbenchApi(), writes: string[] = [];
+  const id = "38cc8f17-66cc-4aa2-b201-52ea73219ea3";
+  const inspect = vi.fn();
+  vi.spyOn(api, "feedback").mockImplementation(async (route, method) => {
+    if (method === "PUT") {
+      writes.push(route);
+      if (writes.length === 1) throw Error("回执中断");
+      return {id};
+    }
+    if (route === "review/batches") return {total: 0, items: []};
+    if (route.endsWith(id)) return {id, created: "2026-12-04", originalCount: 2, validCount: 1,
+      groups: [{target: selection.target, category: "quality_example", rating: "helpful", reason: null,
+        items: [{id: "surviving", revision: 1}]}]};
+    throw Error("unexpected route: " + route);
+  });
+  render(<ContentFeedbackBatches api={api} inspect={inspect} />);
+  fireEvent.click(screen.getByText("正文改进批次"));
+  await screen.findByText("暂无批次。");
+  fireEvent.click(screen.getByRole("button", {name:"冻结待处理材料"}));
+  await screen.findByText("回执中断");
+  fireEvent.click(screen.getByRole("button", {name:"冻结待处理材料"}));
+  await screen.findByText("冻结 2 条 · 当前有效 1 条 · 相同引文及原因 1 组");
+  expect(writes[0]).toBe(writes[1]);
+  fireEvent.click(screen.getByText(/正向观察案例 ·/));
+  fireEvent.click(screen.getByRole("button", {name:/查看反馈 survivin/}));
+  expect(inspect).toHaveBeenCalledWith("surviving");
 });

@@ -1,6 +1,6 @@
 # 内容反馈交接与实现顺序
 
-本分支以 `KazzeMaru/auto-research-report-website@63abe543` 为基线。[团队 PR #7](https://github.com/KazzeMaru/auto-research-report-website/pull/7) 包含公开反馈的工作台界面、本人和审核 API、SQLite 存储及测试。核查结果已在 [issue #6](https://github.com/KazzeMaru/auto-research-report-website/issues/6#issuecomment-7377695375) 交接。周期批次、生成侧候选评测和实际发布属于后续交付。
+本分支以 `KazzeMaru/auto-research-report-website@63abe543` 为基线。[团队 PR #7](https://github.com/KazzeMaru/auto-research-report-website/pull/7) 包含公开反馈的工作台界面、本人和审核 API、SQLite 存储及测试。核查结果已在 [issue #6](https://github.com/KazzeMaru/auto-research-report-website/issues/6#issuecomment-7377695375) 交接。网站端现支持审核归类、手动冻结及核对正文改进批次。生成侧候选评测和实际发布仍待跨组联调。见[批次接口与复现步骤](BATCHES.md)。
 
 [反馈开发计划与进展](PLAN.md) 记录需求、审查发现、测试与团队交付流程。
 

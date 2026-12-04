@@ -5,6 +5,7 @@ import type { WorkbenchApi } from "./workbench-api";
 import { EvaluationForm, reasonLabels } from "./SelectionFeedback";
 import { parseSourceIdentity, publicSelectionPath } from "./public-content-source";
 import type { FeedbackDetail, FeedbackPage, ReviewDetail, ReviewPage, ReviewGroups } from "./content-feedback-types";
+import ContentFeedbackBatches, { routeLabels, type Category } from "./ContentFeedbackBatches";
 import "./content-feedback.css";
 
 const groupTitles: Record<keyof ReviewGroups, string> = {source: "来源与版本", rating: "评价", reason: "原因", status: "评估状态"};
@@ -31,17 +32,23 @@ function ReviewSummary({ page }: { page: ReviewPage }) {
   </section>;
 }
 
-function ReviewForm({ apply }: { apply: (status: string, result: string, internal: string) => Promise<void> }) {
-  const [status, setStatus] = useState("needs_evidence"), [result, setResult] = useState(""), [internal, setInternal] = useState("");
+function ReviewForm({ apply, detail }: { apply: (status: string, result: string, internal: string, category: Category) => Promise<void>; detail: ReviewDetail }) {
+  const [category, setCategory] = useState<Category>(detail.category ?? "website");
+  const [status, setStatus] = useState<string>(detail.assessment === "pending" ? "needs_evidence" : detail.assessment);
+  const [result, setResult] = useState(detail.result ?? ""), [internal, setInternal] = useState(detail.internalNote ?? "");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   async function submit(event: FormEvent) {
     event.preventDefault(); if (busy) return;
     setBusy(true); setError("");
-    try { await apply(status, result, internal); } catch (e) { setError(failure(e)); } finally { setBusy(false); }
+    try { await apply(status, result, internal, status === "accepted" ? category : "website"); } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   }
   return <form className="feedback-form" onSubmit={submit}><fieldset disabled={busy}><legend>审核结论</legend>
     <label>评估状态<select value={status} onChange={e => setStatus(e.target.value)}>
       {["needs_evidence", "accepted", "declined"].map(x => <option key={x} value={x}>{name(x)}</option>)}</select></label>
+    {status === "accepted" && <label>处理去向<select value={category} onChange={e => setCategory(e.target.value as Category)}>
+      {Object.entries(routeLabels).filter(([key]) => key === "website" || (key === "quality_example") === (detail.rating === "helpful"))
+        .map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+      <small>仅日报和专题正文的内容意见可归入改进批次。排版和交互问题保留在网站队列。</small></label>}
     <label>用户可见结果<textarea required maxLength={4000} value={result} onChange={e => setResult(e.target.value)} /></label>
     <label>内部备注<textarea maxLength={4000} value={internal} onChange={e => setInternal(e.target.value)} /></label>
     <button disabled={!result.trim()}>保存审核结论</button></fieldset>{error && <p role="alert">{error}</p>}</form>;
@@ -128,6 +135,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       <label>提交起日（UTC）<input name="since" type="date" defaultValue={criteria.since} /></label>
       <label>提交止日（UTC）<input name="through" type="date" defaultValue={criteria.through} /></label>
       <button>应用筛选</button></form></details></div>}
+    {!id && review && allowed && <ContentFeedbackBatches api={api} inspect={nextId => navigate(true, nextId)} />}
     {!id && review && page && "groups" in page && <ReviewSummary page={page} />}
     {!id && page && <section className="feedback-card"><header><h2>{review ? "审核队列" : "提交记录"}</h2><span>{page.total} 条记录</span></header>
       {!review && "countsByState" in page && <p>有效 {page.countsByState.active} 条 · 已撤回 {page.countsByState.withdrawn} 条</p>}
@@ -151,10 +159,11 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       <dl><dt>意见评估</dt><dd>{name(detail.assessment)} {detail.result}</dd><dt>历史内容修订</dt><dd>{detail.historicalCorrection || "暂无修订记录"}</dd>
       <dt>未来生成改进</dt><dd>{detail.generationChange || "暂无改进记录"}</dd></dl>
       {review && "internalNote" in detail && detail.internalNote && <p>内部备注 · {detail.internalNote}</p>}
-      {review && allowed && "decisionVersion" in detail && <ReviewForm apply={async (status, result, internalNote) => {
-        await api.feedback(route + "/" + id + "/decisions", "POST", {expectedRevision: detail.revision, expectedDecisionVersion: detail.decisionVersion, status, result, internalNote});
+      {review && allowed && "decisionVersion" in detail && <><p>当前处理去向 · {routeLabels[detail.category ?? "website"]}</p>
+        <ReviewForm key={detail.decisionVersion} detail={detail} apply={async (status, result, internalNote, category) => {
+        await api.feedback(route + "/" + id + "/decisions", "POST", {expectedRevision: detail.revision, expectedDecisionVersion: detail.decisionVersion, status, result, internalNote, category});
         setRefresh(v => v + 1);
-      }} />}
+      }} /></>}
       {!review && writable && <>{detail.state === "active" && <details><summary>修改反馈</summary>
         <EvaluationForm initial={{rating: detail.rating, reason: detail.reason, note: detail.note}} label="保存修改" save={async value => {
           await api.feedback("items/" + id, "PATCH", {expectedRevision: detail.revision, ...value}); setRefresh(v => v + 1);

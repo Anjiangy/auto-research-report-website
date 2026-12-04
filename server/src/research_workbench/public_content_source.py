@@ -203,7 +203,7 @@ class PublicSourceResolver:
         self.static = static
         self.live_manager = live_manager
 
-    def resolve(self, target, expected_text=None):
+    def resolve(self, target, expected_text=None, *, for_generation=False):
         identity, anchor = target.get("dailyReportId"), target.get("anchor")
         kind, key, version = parse_source_identity(identity)
         pointer, _, _, _ = decode_public_anchor(anchor)
@@ -229,7 +229,21 @@ class PublicSourceResolver:
             digest = hashlib.sha256(raw).hexdigest()
             if digest != metadata["sha256"] or (website_asset and digest != version):
                 raise SourceResolutionError("artifact_mismatch")
-            result = resolve_document(identity, anchor, strict_json_loads(raw), expected_text)
+            document = strict_json_loads(raw)
+            result = resolve_document(identity, anchor, document, expected_text)
+            if for_generation and kind == "page":
+                route = document.get("route", "").partition("?")[0]
+                if not re.fullmatch(
+                    r"/(?:topics/[a-z0-9-]+|reports/[0-9]{4}-[0-9]{2}-[0-9]{2})", route
+                ):
+                    raise SourceResolutionError("not_report_body")
+                first = int(result["blockPointer"].split("/")[-1])
+                end = int(result.get("endBlockPointer", result["blockPointer"]).split("/")[-1])
+                if any(
+                    block.get("fingerprint") or block.get("media") or block.get("imageUrl")
+                    for block in document["blocks"][first : end + 1]
+                ):
+                    raise SourceResolutionError("not_report_body")
             if media := result.get("media"):
                 if not re.fullmatch(r"[a-f0-9]{64}", media):
                     raise SourceResolutionError("artifact_mismatch")

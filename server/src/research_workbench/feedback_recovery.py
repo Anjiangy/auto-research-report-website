@@ -55,7 +55,7 @@ def record(db, fid, action, revision, updated):
         # Keep chain checkpoints for old backups; erase superseded withdrawal metadata.
         db.execute(
             """UPDATE barrier.events SET id=NULL,owner=NULL,request_key=NULL,action='superseded',
-            revision=NULL,updated=NULL WHERE id=? AND action='withdraw'""",
+            revision=NULL,updated=NULL WHERE id=? AND action IN ('withdraw','clear_route')""",
             (fid,),
         )
     token = str(uuid4())
@@ -103,6 +103,11 @@ def verify(db, *, replay=False):
             ).fetchone()
             if receipt[0] != fid:
                 raise ValueError("feedback creation receipt diverged")
+        elif event["action"] == "clear_route":
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_routes'"
+            ).fetchone():
+                db.execute("DELETE FROM feedback_routes WHERE id=?", (fid,))
         elif event["action"] == "withdraw":
             changed = db.execute(
                 """UPDATE feedback SET revision=?,state='withdrawn',updated=?

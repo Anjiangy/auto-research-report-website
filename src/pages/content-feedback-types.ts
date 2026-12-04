@@ -34,5 +34,8 @@ export type ReviewDetail = FeedbackDetail & {
   owner: string;
   internalNote: string | null;
   decisionVersion: number;
+  category: FeedbackCategory;
 };
 export type CreationReceipt = { id: string; revision: 1 };
+
+export type FeedbackCategory = "website" | "content_error" | "expression" | "generation_pattern" | "quality_example";

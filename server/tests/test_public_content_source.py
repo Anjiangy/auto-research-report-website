@@ -367,3 +367,44 @@ def test_edited_page_resolves_each_quote_only_in_its_published_version(tmp_path)
         assert resolver.resolve(target, excerpt)["highlightText"] == excerpt
     with pytest.raises(SourceResolutionError, match="quote_mismatch"):
         resolver.resolve(targets[0], "修订结论")
+
+
+@pytest.mark.parametrize(
+    ("route", "eligible"),
+    [
+        ("/topics/demo?view=analysis", True),
+        ("/reports/2026-10-23", True),
+        ("/", False),
+        ("/topics", False),
+        ("/contributors", False),
+        ("/group-mods/demo", False),
+    ],
+)
+def test_generation_material_requires_a_report_view_and_text(tmp_path, route, eligible):
+    key = route.split("?")[0].strip("/").replace("/", "-") or "home"
+    doc = {
+        "page": key,
+        "route": route,
+        "title": "标题",
+        "blocks": [
+            {"text": "正文", "context": "段落"},
+            {"text": "图", "context": "图注", "fingerprint": "abc"},
+        ],
+    }
+    raw = json.dumps(doc).encode()
+    version = hashlib.sha256(raw).hexdigest()
+    path = f"feedback-pages/documents/{version}.json"
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    resolver = PublicSourceResolver(
+        SimpleNamespace(directory=tmp_path, files={path: {"size": len(raw), "sha256": version}})
+    )
+    target = {"dailyReportId": f"page:{key}@{version}", "anchor": anchor("/blocks/0", 0, 2)}
+    if eligible:
+        assert resolver.resolve(target, "正文", for_generation=True)["highlightText"] == "正文"
+    else:
+        with pytest.raises(SourceResolutionError, match="not_report_body"):
+            resolver.resolve(target, for_generation=True)
+    with pytest.raises(SourceResolutionError, match="not_report_body"):
+        resolver.resolve({**target, "anchor": anchor("/blocks/1", 0, 1)}, for_generation=True)

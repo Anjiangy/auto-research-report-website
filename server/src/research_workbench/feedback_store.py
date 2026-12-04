@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from . import feedback_batches as batches
 from . import feedback_recovery as recovery
+from .public_content_source import SourceResolutionError
 
 POSITIVE = {"clear", "well_supported"}
 NEGATIVE = {"factual_error", "missing_condition", "citation_mismatch", "hard_to_follow", "other"}
@@ -90,7 +92,7 @@ class FeedbackStore:
             migrate = adopt_live_v1 and initialized.is_file() and version == 1
             if adopt_live_v1 and not migrate:
                 raise ValueError("v1 migration requires an initialized live v1 database")
-            if not fresh and version != 2 and not migrate:
+            if not fresh and version not in (2, 3) and not migrate:
                 raise ValueError("feedback requires verified offline v1 migration or recovery")
             recovery.private_database(self.journal, create=fresh or migrate)
             recovery.attach(db, self.journal)
@@ -110,6 +112,11 @@ class FeedbackStore:
                     for row in db.execute("SELECT * FROM feedback WHERE state='withdrawn'"):
                         recovery.record(db, row["id"], "withdraw", row["revision"], row["updated"])
                 recovery.verify(db, replay=True)
+                if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+                    for statement in batches.SCHEMA.split(";"):
+                        if statement.strip():
+                            db.execute(statement)
+                    db.execute("PRAGMA user_version=3")
         initialized.touch(mode=0o600, exist_ok=True)
 
     @contextmanager
@@ -209,6 +216,7 @@ class FeedbackStore:
                 return
             now = timestamp()
             if operation == "edit":
+                self._clear_route(db, fid, revision)
                 db.execute(
                     "INSERT INTO versions VALUES (?,?,?,?,?,?)",
                     (fid, revision + 1, rating, reason, note, now),
@@ -229,7 +237,18 @@ class FeedbackStore:
             )
             return {"id": fid, "revision": revision + 1, "state": state}
 
-    def assess(self, reviewer, fid, revision, status, result, internal_note, prior_decision):
+    def assess(
+        self,
+        reviewer,
+        fid,
+        revision,
+        status,
+        result,
+        internal_note,
+        prior_decision,
+        category="website",
+        resolver=None,
+    ):
         if not result.strip() or status not in {"needs_evidence", "accepted", "declined"}:
             raise FeedbackError(422, "invalid_assessment")
         with self.transaction(write=True) as db:
@@ -241,10 +260,69 @@ class FeedbackStore:
             ).fetchone()[0]
             if latest != prior_decision:
                 raise FeedbackError(409, "review_conflict")
-            db.execute(
+            if category != "website":
+                if status != "accepted" or category not in batches.CATEGORIES:
+                    raise FeedbackError(422, "invalid_generation_route")
+                rating = db.execute(
+                    "SELECT rating FROM versions WHERE id=? AND revision=?", (fid, revision)
+                ).fetchone()[0]
+                if (rating == "helpful") != (category == "quality_example"):
+                    raise FeedbackError(422, "invalid_generation_route")
+                batches.verify(json.loads(row["snapshot"]), resolver)
+            decision = db.execute(
                 "INSERT INTO decisions VALUES (?,?,?,?,?,?,?)",
                 (fid, revision, status, reviewer, result, internal_note, timestamp()),
             )
+
+            self._clear_route(db, fid, revision)
+            if category != "website":
+                db.execute(
+                    "INSERT INTO feedback_routes VALUES (?,?,?,?)",
+                    (fid, revision, decision.lastrowid, category),
+                )
+
+    @staticmethod
+    def _clear_route(db, fid, revision):
+        removed = db.execute(
+            "DELETE FROM feedback_routes WHERE id=? AND revision=?", (fid, revision)
+        )
+        if removed.rowcount:
+            recovery.record(db, fid, "clear_route", revision, None)
+
+    def freeze_batch(self, batch, resolver):
+        with self.transaction() as db:
+            if batches.exists(db, batch):
+                return {"id": batch}
+            rows = batches.pending(db)
+        if not rows:
+            raise FeedbackError(409, "no_batch_material")
+        for row in rows:
+            try:
+                batches.verify(json.loads(row["snapshot"]), resolver)
+            except SourceResolutionError as exc:
+                raise batches.BatchSourceError(row["id"], exc.code) from None
+        with self.transaction(write=True) as db:
+            if not batches.exists(db, batch):
+                if batches.pending(db) != rows:
+                    raise FeedbackError(409, "feedback_conflict")
+                batches.freeze(db, batch, timestamp(), rows)
+        return {"id": batch}
+
+    def read_batch(self, batch, resolver):
+        with self.transaction() as db:
+            data = batches.read(db, batch, resolver)
+            if data is None:
+                raise FeedbackError(404, "not_found")
+            return data
+
+    def list_batches(self, limit=25, offset=0):
+        with self.transaction() as db:
+            total = db.execute("SELECT COUNT(*) FROM feedback_batches").fetchone()[0]
+            rows = db.execute(
+                "SELECT id,created,original_count AS originalCount FROM feedback_batches ORDER BY created DESC,id LIMIT ? OFFSET ?",
+                (limit, offset),
+            )
+            return {"total": total, "items": [dict(row) for row in rows]}
 
     def is_current(self, fid, revision):
         with self.transaction() as db:
@@ -280,7 +358,12 @@ class FeedbackStore:
                 generationChange=None,
             )
             if reviewer:
+                route = db.execute(
+                    "SELECT category FROM feedback_routes WHERE id=? AND revision=?",
+                    (fid, row["revision"]),
+                ).fetchone()
                 item.update(
+                    category=route["category"] if route else "website",
                     owner=row["owner"],
                     internalNote=decision["internal_note"] if decision else None,
                     decisionVersion=decision["decisionVersion"] if decision else 0,
