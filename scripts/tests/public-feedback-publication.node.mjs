@@ -87,19 +87,33 @@ test("new topic, edited quote, stale build, and immutable previous feedback link
       await page.goto(origin + "/#" + route);
       const paragraph = page.locator("p.topic-detail-subtitle");
       await paragraph.waitFor();
-      const caret = await paragraph.evaluate(el => {
+      await paragraph.scrollIntoViewIfNeeded();
+      await paragraph.evaluate(el => {
         const node = el.firstChild;
         getSelection().setBaseAndExtent(node, 0, node, node.length);
-        const range = getSelection().getRangeAt(0).cloneRange();
-        range.collapse(false);
-        const { right, top } = range.getBoundingClientRect();
         el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
-        return { right, top };
       });
       const trigger = page.getByRole("button", { name: "选文反馈" });
       await trigger.waitFor();
-      const button = await trigger.boundingBox();
-      assert.ok(button && Math.abs(button.x - caret.right) <= 12 && Math.abs(button.y - caret.top) <= 5);
+      async function verifyPlacement() {
+        await page.waitForFunction(() => {
+          const selection = getSelection();
+          const trigger = document.querySelector(".page-feedback-tools > button");
+          if (!selection?.rangeCount || !trigger) return false;
+          const caret = selection.getRangeAt(0).cloneRange();
+          caret.collapse(false);
+          const {right, top} = caret.getBoundingClientRect();
+          const button = trigger.getBoundingClientRect();
+          return Math.abs(button.left - right - 6) < 2 && Math.abs(button.top - top) < 2;
+        }, undefined, {timeout: 5000});
+      }
+      await verifyPlacement();
+      await paragraph.evaluate(el => {
+        const spacer = document.createElement("div");
+        spacer.style.height = "32px";
+        el.before(spacer);
+      });
+      await verifyPlacement();
       await trigger.click();
       const tools = page.getByRole("complementary", { name: "页面内容反馈" });
       assert.equal(await tools.locator("blockquote").textContent(), text);

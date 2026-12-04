@@ -155,9 +155,17 @@ export function PageContentFeedback() {
       });
     }
     place();
+    // Related content and web fonts can move the quote without scrolling the window.
+    const root = publicPageRoot();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    if (root) observer?.observe(root);
+    if (trigger.current) observer?.observe(trigger.current);
+    document.fonts?.addEventListener("loadingdone", place);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener("loadingdone", place);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
