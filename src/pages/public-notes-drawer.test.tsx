@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import PublicNotesDrawer from "./PublicNotesDrawer";
+import { AgentApiError } from "./workbench-agent-contracts";
 import type { PublicSelection } from "./public-content-source";
 
 const mocks = vi.hoisted(() => ({
@@ -113,13 +114,55 @@ describe("public notes drawer", () => {
     await waitFor(() => expect(handled).toHaveBeenCalled());
   });
 
-  it("keeps the editor open and explains a version conflict", async () => {
-    mocks.upsertItem.mockResolvedValue(receipt("version_conflict"));
+  it("recovers from a real 409 by loading the latest version and retrying", async () => {
+    mocks.upsertItem.mockRejectedValueOnce(new AgentApiError("conflict", "version_conflict", 409));
+    mocks.listItems
+      .mockResolvedValueOnce({ items: [storedNote()], nextCursor: null, hasMore: false })
+      .mockResolvedValueOnce({ items: [storedNote({ version: 2 })], nextCursor: null, hasMore: false });
+    render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "笔记" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "改过的正文" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
+    expect(await screen.findByText(/已在别处更新（当前服务器版本 2）/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "加载最新服务器版本" })).toBeTruthy();
+    expect(screen.getByLabelText("自写笔记正文")).toBeTruthy();
+
+    mocks.upsertItem.mockResolvedValueOnce(receipt("applied"));
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
+    await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(2));
+    expect(mocks.upsertItem.mock.calls[1][0].version).toBe(3);
+    expect(mocks.upsertItem.mock.calls[1][0].externalNoteId).toBe("note-1");
+  });
+
+  it("reuses the same idempotency key and body when retrying an unchanged draft", async () => {
+    mocks.upsertItem.mockRejectedValueOnce(new AgentApiError("boom", "storage_unavailable", 500));
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
     fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
-    expect(await screen.findByText(/重新加载最新版本/)).toBeTruthy();
-    expect(screen.getByLabelText("自写笔记正文")).toBeTruthy();
+    await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
+    await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(2));
+    const [firstBody, firstOptions] = mocks.upsertItem.mock.calls[0];
+    const [secondBody, secondOptions] = mocks.upsertItem.mock.calls[1];
+    expect(secondBody).toEqual(firstBody);
+    expect(secondOptions.idempotencyKey).toBe(firstOptions.idempotencyKey);
+  });
+
+  it("refuses an oversized payload before sending it", async () => {
+    render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
+    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "中".repeat(49000) } });
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
+    expect(await screen.findByText(/128 KiB/)).toBeTruthy();
+    expect(mocks.upsertItem).not.toHaveBeenCalled();
+  });
+
+  it("clears an open editor when the document version changes", async () => {
+    const { rerender } = render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
+    expect(await screen.findByLabelText("自写笔记正文")).toBeTruthy();
+    const nextVersion = "b".repeat(64);
+    rerender(<PublicNotesDrawer source={{ ...source, version: nextVersion }} selection={null} onSelectionHandled={() => {}} />);
+    await waitFor(() => expect(screen.queryByLabelText("自写笔记正文")).toBeNull());
   });
 
   it("lets a signed-out visitor close the drawer and reflow the article", async () => {

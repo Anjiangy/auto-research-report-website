@@ -68,13 +68,19 @@
 .public-notes-head small { display: block; margin-top: 2px; color: var(--text-muted, #6b6a63); font-size: 12px; }
 
 .public-notes-close {
+  min-width: 40px;
+  min-height: 40px;
+  margin: -8px -8px -8px 0;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted, #6b6a63);
-  font-size: 20px;
+  font-size: 22px;
   line-height: 1;
   cursor: pointer;
 }
+
+.public-notes-close:hover { background: var(--surface-soft, #f6f4ee); color: inherit; }
 
 .public-notes-back {
   margin-top: 12px;
@@ -89,10 +95,12 @@
 
 .public-notes-back:hover { background: var(--surface-soft, #f6f4ee); }
 
-/* Shift the reading column instead of covering it when the drawer opens. */
-@media (min-width: 1024px) {
+/* Shift the reading column by exactly the drawer width instead of covering it. */
+@media (min-width: 720px) {
+  body.public-notes-open { --public-notes-drawer-width: clamp(320px, 38vw, 380px); }
+  body.public-notes-open .public-notes-drawer { width: var(--public-notes-drawer-width); }
   body.public-notes-open #main-content {
-    padding-inline-end: min(380px, 34vw);
+    padding-inline-end: var(--public-notes-drawer-width);
     transition: padding-inline-end 160ms ease;
   }
 }

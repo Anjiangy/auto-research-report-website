@@ -3,15 +3,23 @@ import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { workbenchLoginEntry } from "./workbench-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
-import { isAgentAbortError, type PrivateNoteItem } from "./workbench-agent-contracts";
+import {
+  AgentApiError,
+  isAgentAbortError,
+  type NoteColor,
+  type PrivateNoteItem,
+} from "./workbench-agent-contracts";
 import { publicSelectionPath, sourceIdentity, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import {
   PUBLIC_NOTES_SOURCE_APP,
   buildPublicNoteUpsert,
+  checkPublicNoteSize,
   explainNotesError,
   groupPublicNotes,
   newPublicNoteId,
+  publicNoteView,
   receiptProblem,
+  sliceCodePoints,
   type PublicNoteView,
 } from "./public-notes-model";
 import "./public-notes-drawer.css";
@@ -30,6 +38,9 @@ interface EditorState {
   createdAt: string;
   version: number;
   idempotencyKey: string;
+  updatedAt: string;
+  /** Draft signature the current key/updatedAt were minted for; "" means "mint on save". */
+  attemptSig: string;
   target: PublicTarget;
   highlightText: string;
   draft: NoteEditorDraft;
@@ -43,6 +54,10 @@ function noteHref(view: PublicNoteView): string | undefined {
   }
 }
 
+function freshKey(externalNoteId: string, version: number): string {
+  return `pub-note-${externalNoteId}-${version}-${Date.now()}`;
+}
+
 export default function PublicNotesDrawer({ source, selection, onSelectionHandled }: PublicNotesDrawerProps) {
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = useMemo(() => {
@@ -54,85 +69,133 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   }, [source.kind, source.id, source.version]);
   const state = useWorkbenchSession();
   const session = state?.session ?? null;
-  const api = useMemo(() => (state ? new WorkbenchNotesApi(state.api) : null), [state?.api]);
+  // The session provider may hand back a fresh wrapper object on every render; keep
+  // the client in a ref so callbacks stay stable and effects do not re-subscribe.
+  const apiRef = useRef<WorkbenchNotesApi | null>(null);
+  if (state) apiRef.current = new WorkbenchNotesApi(state.api);
   const login = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PrivateNoteItem[]>([]);
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const abort = useRef<AbortController | null>(null);
+  const listAbort = useRef<AbortController | null>(null);
+  const saveAbort = useRef<AbortController | null>(null);
+  const saveToken = useRef(0);
+  const closeButton = useRef<HTMLButtonElement | null>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
 
   const groups = useMemo(() => groupPublicNotes(items, identity ?? ""), [items, identity]);
   const canWrite = Boolean(session && session.member.role !== "viewer");
 
+  const fetchAll = useCallback(async (signal?: AbortSignal) => {
+    const client = apiRef.current;
+    if (!client || !session) return { items: [] as PrivateNoteItem[], truncated: false };
+    const all: PrivateNoteItem[] = [];
+    let cursor: string | undefined;
+    let more = false;
+    for (let page = 0; page < 10; page += 1) {
+      const result = await client.listItems(
+        { sourceApp: PUBLIC_NOTES_SOURCE_APP, limit: 100, ...(cursor ? { cursor } : {}) },
+        signal,
+      );
+      all.push(...result.items);
+      if (!result.hasMore || !result.nextCursor) {
+        more = false;
+        break;
+      }
+      more = true;
+      cursor = result.nextCursor;
+    }
+    return { items: all, truncated: more };
+  }, [session]);
+
   const load = useCallback(async () => {
-    if (!open || !api || !session) return;
-    abort.current?.abort();
+    if (!apiRef.current || !session) return;
+    listAbort.current?.abort();
     const controller = new AbortController();
-    abort.current = controller;
+    listAbort.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const all: PrivateNoteItem[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; page < 10; page += 1) {
-        const result = await api.listItems(
-          { sourceApp: PUBLIC_NOTES_SOURCE_APP, limit: 100, ...(cursor ? { cursor } : {}) },
-          controller.signal,
-        );
-        all.push(...result.items);
-        if (!result.hasMore || !result.nextCursor) break;
-        cursor = result.nextCursor;
+      const result = await fetchAll(controller.signal);
+      if (!controller.signal.aborted) {
+        setItems(result.items);
+        setTruncated(result.truncated);
       }
-      if (!controller.signal.aborted) setItems(all);
     } catch (caught) {
       if (!isAgentAbortError(caught) && !controller.signal.aborted) setError(explainNotesError(caught));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [open, api, session]);
+  }, [session, fetchAll]);
 
   useEffect(() => {
+    if (!open) return;
     void load();
-    return () => abort.current?.abort();
-  }, [load, identity]);
+    return () => listAbort.current?.abort();
+  }, [open, load, identity]);
+
+  // A document/version switch never carries an editor, request or selection across.
+  useEffect(() => {
+    saveToken.current += 1;
+    saveAbort.current?.abort();
+    setEditor(null);
+    setError(null);
+    setConflict(null);
+  }, [identity]);
 
   // A new capture always opens the drawer in create mode, even while a list is already open.
   useEffect(() => {
     if (!selection) return;
+    saveToken.current += 1;
+    saveAbort.current?.abort();
     setOpen(true);
     setError(null);
+    setConflict(null);
     setEditor({
       mode: "create",
       externalNoteId: newPublicNoteId(),
       createdAt: new Date().toISOString(),
       version: 1,
-      idempotencyKey: `pub-note-${newPublicNoteId()}`,
+      idempotencyKey: "",
+      updatedAt: "",
+      attemptSig: "",
       target: selection.target,
       highlightText: selection.highlightText,
       draft: { highlightText: selection.highlightText, noteMarkdown: "", color: "yellow", tags: [] },
     });
-  }, [selection?.target.anchor, selection?.highlightText]);
+  }, [selection, identity]);
+
+  const clearMemoryRef = useRef(state?.onClearMemory);
+  clearMemoryRef.current = state?.onClearMemory;
 
   useEffect(() => {
     const clear = () => {
-      abort.current?.abort();
+      saveToken.current += 1;
+      saveAbort.current?.abort();
+      listAbort.current?.abort();
       setItems([]);
       setEditor(null);
       setError(null);
+      setConflict(null);
     };
-    const unsubscribe = state?.onClearMemory?.(clear);
+    const unsubscribe = clearMemoryRef.current?.(clear);
     return () => { unsubscribe?.(); };
-  }, [state?.onClearMemory]);
+  }, [session]);
 
   const close = useCallback(() => {
-    abort.current?.abort();
+    saveToken.current += 1;
+    saveAbort.current?.abort();
+    listAbort.current?.abort();
     setOpen(false);
     setEditor(null);
     setError(null);
+    setConflict(null);
     if (selection) onSelectionHandled();
   }, [selection, onSelectionHandled]);
 
@@ -146,22 +209,62 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
 
   useEffect(() => {
     if (!open) return;
+    lastFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButton.current?.focus();
+    return () => { lastFocus.current?.focus?.(); };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape" && !editor) close();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => { window.removeEventListener("keydown", onKeyDown); };
-  }, [open, close]);
+  }, [open, editor, close]);
+
+  const recoverConflict = useCallback(async (externalNoteId: string, token: number) => {
+    try {
+      const result = await fetchAll();
+      if (token !== saveToken.current) return;
+      setItems(result.items);
+      setTruncated(result.truncated);
+      const latest = result.items
+        .map((item) => publicNoteView(item))
+        .find((view): view is PublicNoteView => view?.externalNoteId === externalNoteId);
+      if (!latest) {
+        setConflict("这条笔记已在别处被删除，没有可恢复的版本。");
+        return;
+      }
+      setEditor((previous) => previous && previous.externalNoteId === externalNoteId
+        ? {
+          ...previous,
+          version: latest.version + 1,
+          idempotencyKey: "",
+          updatedAt: "",
+          attemptSig: "",
+        }
+        : previous);
+      setConflict(`这条笔记已在别处更新（当前服务器版本 ${latest.version}）。已读取最新版本号，确认内容后可再次保存。`);
+    } catch (caught) {
+      if (token === saveToken.current) setError(explainNotesError(caught));
+    }
+  }, [fetchAll]);
 
   const startEdit = useCallback((view: PublicNoteView) => {
+    saveToken.current += 1;
+    saveAbort.current?.abort();
     setError(null);
+    setConflict(null);
     setOpen(true);
     setEditor({
       mode: "edit",
       externalNoteId: view.externalNoteId,
       createdAt: view.createdAt,
       version: view.version + 1,
-      idempotencyKey: `pub-note-edit-${view.externalNoteId}-${view.version + 1}`,
+      idempotencyKey: "",
+      updatedAt: "",
+      attemptSig: "",
       target: { dailyReportId: view.dailyReportId, anchor: view.anchor, ...(view.title ? { title: view.title } : {}) },
       highlightText: view.highlightText,
       draft: { highlightText: view.highlightText, noteMarkdown: view.noteMarkdown, color: view.color, tags: [...view.tags] },
@@ -169,22 +272,42 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   }, []);
 
   const save = useCallback(async (draft: NoteEditorDraft) => {
-    if (!api || !editor) return;
+    const client = apiRef.current;
+    if (!client || !editor) return;
+    const token = saveToken.current + 1;
+    saveToken.current = token;
+    saveAbort.current?.abort();
+    const controller = new AbortController();
+    saveAbort.current = controller;
+
+    const noteMarkdown = draft.noteMarkdown.trim();
+    const sig = JSON.stringify([noteMarkdown, draft.color, draft.tags]);
+    const reuseAttempt = editor.attemptSig === sig && Boolean(editor.idempotencyKey) && Boolean(editor.updatedAt);
+    const idempotencyKey = reuseAttempt ? editor.idempotencyKey : freshKey(editor.externalNoteId, editor.version);
+    const updatedAt = reuseAttempt ? editor.updatedAt : new Date().toISOString();
+    const event = buildPublicNoteUpsert({
+      externalNoteId: editor.externalNoteId,
+      version: editor.version,
+      createdAt: editor.createdAt,
+      updatedAt,
+      target: editor.target,
+      highlightText: editor.highlightText,
+      draft: { noteMarkdown, color: draft.color, tags: draft.tags },
+    });
+    const sizeProblem = checkPublicNoteSize(event);
+    if (sizeProblem) {
+      setError(sizeProblem);
+      return;
+    }
+    setEditor((previous) => previous && previous.externalNoteId === editor.externalNoteId
+      ? { ...previous, idempotencyKey, updatedAt, attemptSig: sig }
+      : previous);
     setBusy(true);
     setError(null);
+    setConflict(null);
     try {
-      const receipt = await api.upsertItem(
-        buildPublicNoteUpsert({
-          externalNoteId: editor.externalNoteId,
-          version: editor.version,
-          createdAt: editor.createdAt,
-          updatedAt: new Date().toISOString(),
-          target: editor.target,
-          highlightText: editor.highlightText,
-          draft: { noteMarkdown: draft.noteMarkdown, color: draft.color, tags: draft.tags },
-        }),
-        { idempotencyKey: editor.idempotencyKey },
-      );
+      const receipt = await client.upsertItem(event, { idempotencyKey, signal: controller.signal });
+      if (token !== saveToken.current) return;
       const problem = receiptProblem(receipt);
       if (problem) {
         setError(problem);
@@ -194,18 +317,34 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       onSelectionHandled();
       await load();
     } catch (caught) {
+      if (token !== saveToken.current || isAgentAbortError(caught)) return;
+      if (caught instanceof AgentApiError && caught.status === 409) {
+        await recoverConflict(editor.externalNoteId, token);
+        return;
+      }
       setError(explainNotesError(caught));
     } finally {
-      setBusy(false);
+      if (token === saveToken.current) setBusy(false);
     }
-  }, [api, editor, load, onSelectionHandled]);
+  }, [editor, load, onSelectionHandled, recoverConflict]);
+
+  const reloadLatest = useCallback(() => {
+    if (!editor) return;
+    const token = saveToken.current;
+    setBusy(true);
+    void recoverConflict(editor.externalNoteId, token).finally(() => {
+      if (token === saveToken.current) setBusy(false);
+    });
+  }, [editor, recoverConflict]);
 
   const remove = useCallback(async (view: PublicNoteView) => {
-    if (!api || !window.confirm(`删除这条笔记（版本 ${view.version}）？`)) return;
+    const client = apiRef.current;
+    if (!client || !window.confirm(`删除这条笔记（版本 ${view.version}）？`)) return;
     setDeleting(view.externalNoteId);
     setError(null);
+    setConflict(null);
     try {
-      const receipt = await api.deleteItem(
+      const receipt = await client.deleteItem(
         { externalNoteId: view.externalNoteId, sourceApp: PUBLIC_NOTES_SOURCE_APP, version: view.version + 1 },
         { idempotencyKey: `pub-note-delete-${view.externalNoteId}-${view.version + 1}` },
       );
@@ -213,11 +352,15 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       if (problem) setError(problem);
       else await load();
     } catch (caught) {
+      if (caught instanceof AgentApiError && caught.status === 409) {
+        await recoverConflict(view.externalNoteId, saveToken.current);
+        return;
+      }
       setError(explainNotesError(caught));
     } finally {
       setDeleting(null);
     }
-  }, [api, load]);
+  }, [load, recoverConflict]);
 
   if (!enabled || !identity) return null;
 
@@ -225,7 +368,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     const href = noteHref(view);
     return (
       <li key={view.externalNoteId} className="public-notes-item" data-color={view.color}>
-        <blockquote>{view.highlightText.length > 160 ? `${view.highlightText.slice(0, 160)}…` : view.highlightText}</blockquote>
+        <blockquote>{sliceCodePoints(view.highlightText, 160)}</blockquote>
         {view.noteMarkdown ? <p className="public-notes-note">{view.noteMarkdown}</p> : null}
         <div className="public-notes-meta">
           {view.tags.map((tag) => <span key={tag} className="public-notes-tag">#{tag}</span>)}
@@ -247,13 +390,14 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
         onClick={() => { if (open) close(); else setOpen(true); }}>
         笔记{groups.current.length > 0 ? <span className="public-notes-count">{groups.current.length}</span> : null}
       </button>
-      <aside id="public-notes-drawer" className="public-notes-drawer" data-open={open} aria-label="原文笔记">
+      <aside id="public-notes-drawer" className="public-notes-drawer" data-open={open}
+        role="dialog" aria-modal="true" aria-labelledby="public-notes-title">
         <header className="public-notes-head">
           <div>
-            <strong>原文笔记</strong>
+            <strong id="public-notes-title">原文笔记</strong>
             <small>{source.kind === "daily" ? "日报" : "专题"} · {source.id}</small>
           </div>
-          <button type="button" className="public-notes-close" onClick={close} aria-label="关闭笔记面板">×</button>
+          <button ref={closeButton} type="button" className="public-notes-close" onClick={close} aria-label="关闭笔记面板">×</button>
         </header>
         {!session ? (
           <div className="public-notes-empty">
@@ -272,9 +416,10 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
             canWrite={canWrite}
             busy={busy}
             error={error}
-            onReloadLatest={() => { setError(null); void load(); }}
+            conflictMessage={conflict}
+            onReloadLatest={reloadLatest}
             onSubmit={save}
-            onCancel={() => { if (selection) { onSelectionHandled(); } setEditor(null); setError(null); }}
+            onCancel={() => { if (selection) onSelectionHandled(); setEditor(null); setError(null); setConflict(null); }}
           />
         ) : (
           <div className="public-notes-body">
@@ -283,6 +428,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
             {!loading && groups.current.length === 0 ? (
               <p className="public-notes-empty">这个版本还没有笔记。选中正文文字后点「添加笔记」。</p>
             ) : null}
+            {truncated ? <p className="public-notes-empty">笔记较多，仅显示最近 1000 条。</p> : null}
             <ul className="public-notes-list">{groups.current.map(renderNote)}</ul>
             {groups.otherVersions.length > 0 ? (
               <details className="public-notes-versions">
