@@ -177,6 +177,8 @@ def build_agent_runtime_router(
     heartbeat_seconds=15.0,
     disconnect_grace_seconds=15.0,
     research_draft_creator=None,
+    tree_cache=None,
+    revocation_recorder=None,
 ) -> APIRouter:
     service = AgentRuntimeService(
         control_store=control_store,
@@ -190,6 +192,8 @@ def build_agent_runtime_router(
         heartbeat_seconds=heartbeat_seconds,
         disconnect_grace_seconds=disconnect_grace_seconds,
         research_draft_creator=research_draft_creator,
+        tree_cache=tree_cache,
+        revocation_recorder=revocation_recorder,
     )
     router = APIRouter(prefix="/api/agent", route_class=AgentRoute)
     router.service = service

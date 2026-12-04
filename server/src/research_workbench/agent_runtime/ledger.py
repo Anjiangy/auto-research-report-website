@@ -324,11 +324,14 @@ class AgentLedgerManager:
                 (session_id,),
             ).fetchone():
                 raise fail("not_found")
+        # Unified replay may have physically erased the private turn rows before
+        # cancellation drains. The owner/session-bound ledger is authoritative.
+        with self.control_store.connection() as db:
             cancelled = {
                 row[0]
                 for row in db.execute(
-                    "SELECT turn_id FROM agent_turns WHERE session_id=? AND state='cancelled'",
-                    (session_id,),
+                    "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND session_id=? AND state IN ('reserved','running')",
+                    (owner, session_id),
                 )
             }
         self.settle_cancelled_turns(owner, cancelled)

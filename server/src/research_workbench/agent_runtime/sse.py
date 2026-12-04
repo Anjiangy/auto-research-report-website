@@ -302,7 +302,15 @@ class EventJournal:
         return found
 
     def verify_sources(
-        self, owner, source_ids, *, excerpt=True, retained_source_ids=(), session_id=None, db=None
+        self,
+        owner,
+        source_ids,
+        *,
+        excerpt=True,
+        retained_source_ids=(),
+        session_id=None,
+        db=None,
+        control=None,
     ):
         source_ids = tuple(source_ids)
         if db is None:
@@ -314,8 +322,22 @@ class EventJournal:
                     retained_source_ids=retained_source_ids,
                     session_id=session_id,
                     db=connection,
+                    control=control,
                 )
         try:
+            if control is None and self.control_store is not None:
+                # One fresh replay gate per synchronous validation, not per reference.
+                # Keep SQL checks live on this connection; never cache ACL decisions.
+                with self.control_store.connection() as connection:
+                    return self.verify_sources(
+                        owner,
+                        source_ids,
+                        excerpt=excerpt,
+                        retained_source_ids=retained_source_ids,
+                        session_id=session_id,
+                        db=db,
+                        control=connection,
+                    )
             refs = self.source_closure(db, source_ids)
             excerpts = (
                 self.source_closure(db, set(source_ids) - set(retained_source_ids))
@@ -326,8 +348,11 @@ class EventJournal:
             settings = DEFAULT_SETTINGS.copy()
             if session_id is not None:
                 session = self.kb_store._session(db, session_id, writable=False)
-                if self.control_store is not None and session["study_id"]:
-                    saved = self.control_store.get_project_settings(owner, session["study_id"])
+                if control is not None and session["study_id"]:
+                    saved = control.execute(
+                        "SELECT * FROM wb_project_settings WHERE owner_user_id=? AND study_id=?",
+                        (owner, session["study_id"]),
+                    ).fetchone()
                     if saved:
                         settings.update({k: bool(saved[k]) for k in settings})
             archived_any = False
@@ -374,30 +399,29 @@ class EventJournal:
                             or cutoff <= max(0, self.clock())
                         )
                     )
-                if kind == "report" and self.control_store is not None:
-                    with self.control_store.connection() as control:
-                        if control.execute(
-                            "SELECT 1 FROM wb_research_tombstones WHERE (object_id=? AND kind IN ('report','job')) OR (object_id=? AND kind='study')",
-                            (identity, source["study_id"]),
-                        ).fetchone():
-                            raise ValueError("revoked report")
-                        report = control.execute(
-                            "SELECT * FROM wb_research_reports WHERE report_id=?", (identity,)
-                        ).fetchone()
-                        if report is not None:
-                            if (
-                                report["owner_user_id"] != owner
-                                or report["delete_requested_at"] is not None
-                                or report["content_state"] != "ready"
-                            ):
-                                raise ValueError("deleted report")
-                            cutoff = report["user_readable_until"]
-                            archived |= (
-                                report["archive_state"] != "online"
-                                or type(cutoff) not in (int, float)
-                                or not math.isfinite(cutoff)
-                                or cutoff <= max(0, self.clock())
-                            )
+                if kind == "report" and control is not None:
+                    if control.execute(
+                        "SELECT 1 FROM wb_research_tombstones WHERE (object_id=? AND kind IN ('report','job')) OR (object_id=? AND kind='study')",
+                        (identity, source["study_id"]),
+                    ).fetchone():
+                        raise ValueError("revoked report")
+                    report = control.execute(
+                        "SELECT * FROM wb_research_reports WHERE report_id=?", (identity,)
+                    ).fetchone()
+                    if report is not None:
+                        if (
+                            report["owner_user_id"] != owner
+                            or report["delete_requested_at"] is not None
+                            or report["content_state"] != "ready"
+                        ):
+                            raise ValueError("deleted report")
+                        cutoff = report["user_readable_until"]
+                        archived |= (
+                            report["archive_state"] != "online"
+                            or type(cutoff) not in (int, float)
+                            or not math.isfinite(cutoff)
+                            or cutoff <= max(0, self.clock())
+                        )
                 if archived and key in excerpts:
                     raise ValueError("expired excerpt")
                 archived_any |= archived

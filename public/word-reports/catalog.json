@@ -717,6 +717,75 @@
           }
         }
       ]
+    },
+    "2026-11-25": {
+      "current": "3d1b88ee7c7e21bb551bb18d8aeebe70ec2a1e817602c693581145e83c8c2f2b",
+      "versions": [
+        {
+          "sha256": "66f5e976ce1c2499d319d7feb5218493a6d64e4be6493eaa797fb37b7ce28346",
+          "path": "2026-11-25/66f5e976ce1c2499d319d7feb5218493a6d64e4be6493eaa797fb37b7ce28346/report.json",
+          "counts": {
+            "upstream": 31,
+            "ascend": 17,
+            "papers": 0
+          }
+        },
+        {
+          "sha256": "3d1b88ee7c7e21bb551bb18d8aeebe70ec2a1e817602c693581145e83c8c2f2b",
+          "path": "2026-11-25/3d1b88ee7c7e21bb551bb18d8aeebe70ec2a1e817602c693581145e83c8c2f2b/report.json",
+          "counts": {
+            "upstream": 31,
+            "ascend": 17,
+            "papers": 0
+          }
+        }
+      ]
+    },
+    "2026-12-02": {
+      "current": "00d597a5c714b92b1449fcfa7ba328899996540f76bcb61f6965420c22b73e9d",
+      "versions": [
+        {
+          "sha256": "af9f5cfd043a5349c995bf2d0451eeb0a2f737dc55e9682df06f4dc8e0f27344",
+          "path": "2026-12-02/af9f5cfd043a5349c995bf2d0451eeb0a2f737dc55e9682df06f4dc8e0f27344/report.json",
+          "counts": {
+            "upstream": 16,
+            "ascend": 9,
+            "papers": 4
+          }
+        },
+        {
+          "sha256": "00d597a5c714b92b1449fcfa7ba328899996540f76bcb61f6965420c22b73e9d",
+          "path": "2026-12-02/00d597a5c714b92b1449fcfa7ba328899996540f76bcb61f6965420c22b73e9d/report.json",
+          "counts": {
+            "upstream": 16,
+            "ascend": 9,
+            "papers": 4
+          }
+        }
+      ]
+    },
+    "2026-12-01": {
+      "current": "de3a19ea352502dd9cc6181a86652eac5c40cbec385bdedc4bfc1e87a0d8e436",
+      "versions": [
+        {
+          "sha256": "63f9812021fefc5f520fe4f335ae4439e0d3685095e81466695a65aa28dde957",
+          "path": "2026-12-01/63f9812021fefc5f520fe4f335ae4439e0d3685095e81466695a65aa28dde957/report.json",
+          "counts": {
+            "upstream": 18,
+            "ascend": 12,
+            "papers": 12
+          }
+        },
+        {
+          "sha256": "de3a19ea352502dd9cc6181a86652eac5c40cbec385bdedc4bfc1e87a0d8e436",
+          "path": "2026-12-01/de3a19ea352502dd9cc6181a86652eac5c40cbec385bdedc4bfc1e87a0d8e436/report.json",
+          "counts": {
+            "upstream": 18,
+            "ascend": 12,
+            "papers": 12
+          }
+        }
+      ]
     }
   }
 }

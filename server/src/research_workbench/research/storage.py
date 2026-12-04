@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import time
@@ -32,6 +32,8 @@ from .journal import (
 )
 from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA, WORKSPACE_SCHEMA
 from .workspace import WorkspaceStoreMixin
+
+Pathish = str | os.PathLike[str]
 
 ACTIVE = ("queued", "running")
 STAGES = {
@@ -60,7 +62,15 @@ BEIJING = timezone(timedelta(hours=8))
 
 
 class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
-    def __init__(self, database_path, *, member_resolver=None, config=None, clock=time):
+    def __init__(
+        self,
+        database_path,
+        *,
+        member_resolver=None,
+        config=None,
+        clock=time,
+        revocation_dir: Pathish | None = None,
+    ):
         self.path = Path(database_path).expanduser()
         if not self.path.is_absolute():
             raise ValueError("Research requires an absolute database path")
@@ -69,6 +79,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         self.config = config or ResearchConfig.from_env()
         self.member_resolver = member_resolver
         self.clock = clock
+        self.revocation_dir = revocation_dir
         self._next_prune_at = 0
         self._generation_config = None
         self._request_ttl_seconds = None
@@ -87,17 +98,24 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         try:
-            if write:
-                connection.execute("BEGIN IMMEDIATE")
-            yield connection
-            if write:
-                connection.commit()
-        except BaseException:
-            if write:
-                connection.rollback()
-            raise
+            from ..agent_storage.writer_metrics import writer_transaction
+
+            self._replay_revocations(connection)
+            with writer_transaction(connection) if write else nullcontext():
+                yield connection
         finally:
             connection.close()
+
+    def _replay_revocations(self, connection):
+        from ..agent_storage.revocation_log import ensure_control_revocations_replayed
+
+        ensure_control_revocations_replayed(
+            self.path.parent,
+            connection=connection,
+            revocation_dir=self.revocation_dir,
+            artifact_root=self.files.root,
+            research_journal=self.journal,
+        )
 
     def initialize(self):
         with self._connection() as conn:
@@ -236,6 +254,17 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         )
         if usage is not None:
             fact["accounting"] = dict(usage)
+        if reason == "deleted" and kind in {"job", "report"}:
+            from ..agent_storage.revocation_log import record_revocation
+
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='wb_agent_meta'").fetchone():
+                record_revocation(
+                    self.path.parent,
+                    kind="report",
+                    owner_user_id=owner,
+                    target_id=object_id,
+                    revocation_dir=self.revocation_dir,
+                )
         self.journal.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (
             locked(self.journal),
@@ -987,3 +1016,18 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                 conn.execute("SELECT version FROM wb_research_meta").fetchone()[0]
                 == ARCHIVE_SCHEMA_VERSION
             )
+
+
+class _RecoveryResearchStore(ResearchStore):
+    """Internal to offline restore while its public pending marker remains present."""
+
+    def _replay_revocations(self, connection):
+        from ..agent_storage.revocation_log import _replay_control
+
+        _replay_control(
+            self.path.parent,
+            connection=connection,
+            revocation_dir=self.revocation_dir,
+            artifact_root=self.files.root,
+            research_journal=self.journal,
+        )

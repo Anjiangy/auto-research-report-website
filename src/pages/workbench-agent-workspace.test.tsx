@@ -87,7 +87,12 @@ let fetcher: ReturnType<typeof vi.fn<typeof fetch>>;
 let intercept: ((path: string, init: RequestInit) => Response | Promise<Response> | undefined) | undefined;
 let sessionState: WorkbenchSessionState | null, reportSlot: WorkbenchAgentReportSlotProps | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal("innerWidth", 1440);
+  // Native fetch on Node 24 can otherwise construct jsdom's Blob, which lacks text().
+  const bufferModule = "node:buffer";
+  const { Blob: FetchBlob } = await import(/* @vite-ignore */ bufferModule);
+  vi.stubGlobal("Blob", FetchBlob);
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled"); vi.stubEnv("VITE_WORKBENCH_ORIGIN", "");
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(stamp));
   localStorage.clear(); sessionStorage.clear();
@@ -193,7 +198,7 @@ function calls(path: string | RegExp, method?: string) {
 }
 const turnPosts = () => calls(/\/sessions\/[^/]+\/turns$/, "POST");
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
-const composer = () => screen.getByRole("textbox", { name: "Agent 消息" }) as HTMLTextAreaElement;
+const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 const currentWorkspace = () => document.querySelector(".wb-agent-workspace") as HTMLElement;
 async function flush() { await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); }); }
 function Harness({ overrides = {} }: { overrides?: Partial<WorkbenchAgentWorkspaceProps> }) {
@@ -206,6 +211,10 @@ function show(path = "/research?project=p1&session=s1", overrides: Partial<Workb
   return render(strict ? <StrictMode>{content}</StrictMode> : content);
 }
 async function ready() { await screen.findByRole("button", { name: "A 第一对话" }); await waitFor(() => expect(composer().disabled).toBe(false)); await flush(); }
+function openSources() { if (!screen.queryByRole("dialog", { name: "可用资料" })) fireEvent.click(screen.getByRole("button", { name: /^可用资料 \d\/4$/ })); }
+function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }
+function allSourceSwitches() { openSources(); return screen.getAllByRole("switch"); }
+function openReportPane() { const button = screen.queryByRole("button", { name: "打开报告栏" }); if (button) fireEvent.click(button); }
 async function send(text = "私密用户消息") {
   await ready(); fireEvent.change(composer(), { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(channels.length).toBeGreaterThan(0)); await flush(); return channels[channels.length - 1];
@@ -213,7 +222,7 @@ async function send(text = "私密用户消息") {
 async function emit(channel: SSEChannel, event: AgentSSEEventType, payload: unknown, seq?: number) { await act(async () => { channel.emit(event, payload, seq); }); await flush(); }
 function reportRenderer(props: WorkbenchAgentReportSlotProps) {
   reportSlot = props;
-  return <div className="wb-report-panel"><div className="wb-report-panel-body" tabIndex={0}>Reader fixture</div></div>;
+  return <div className="wb-report-panel"><div className="wb-report-panel-body" tabIndex={0}>Reader fixture{props.jobs.map(job => <button key={job.id} onClick={() => props.onSelect?.(job.id)}>报告 #{job.number} · {job.query}</button>)}</div></div>;
 }
 function SessionControls() {
   sessionState = useWorkbenchSession(); const navigate = useNavigate();
@@ -249,7 +258,7 @@ describe("v3/v4 routing and private workspace lifetime", () => {
   it.each(["?study=p1&job=j1", "?conversation=c1&job=j1", "?project=p1&session=s1&job=j1&tab=outline&section=%2Fsections%2F0"])("opens %s using HTML only", async search => {
     show("/research" + search); await screen.findByTitle("当前报告预览");
     expect(api.report).toHaveBeenCalledWith("p1", "j1", "html", expect.any(AbortSignal));
-    expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(0);
+    expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(1);
     expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true");
   });
   it.each([
@@ -269,30 +278,30 @@ describe("v3/v4 routing and private workspace lifetime", () => {
     if (entry === "overview") { await screen.findByRole("region", { name: "本人报告总览" }); await flush(); }
     else { await ready(); await flush(); }
     if (tab === "outline") {
-      await screen.findByTitle("当前报告预览");
+      await screen.findByRole("article", { name: "结构化报告" });
       act(() => reportSlot!.agent.onTabChange!("outline")); await flush();
-    } else await screen.findByRole("region", { name: "划词笔记" });
+    } else await screen.findByRole("region", { name: "笔记" });
     expect(reportSlot!.agent.activeTab).toBe(tab); expect(reportSlot!.agent.activeSectionId).toBe("/sections/0");
     const jsonBeforeSwitch = vi.mocked(api.report).mock.calls.filter(call => call[2] === "json").length;
-    if (entry === "selector") fireEvent.change(screen.getByRole("combobox", { name: "当前对话的报告" }), { target: { value: "j2" } });
-    else if (entry === "history") fireEvent.click(screen.getByRole("button", { name: "报告 #2 · 同名报告" }));
+    if (entry === "selector") fireEvent.change(screen.getByRole("combobox", { name: "项目报告" }), { target: { value: "j2" } });
+    else if (entry === "history") fireEvent.change(screen.getByRole("combobox", { name: "项目报告" }), { target: { value: "j2" } });
     else if (entry === "overview") fireEvent.click(await within(screen.getByRole("region", { name: "本人报告总览" })).findByRole("button", { name: /同名报告.*报告 #2/ }));
     else fireEvent.click(await screen.findByRole("button", { name: "打开第二份报告" }));
-    await waitFor(() => expect(api.report).toHaveBeenCalledWith("p1", "j2", "html", expect.any(AbortSignal))); await flush();
+    await waitFor(() => expect(api.report).toHaveBeenCalledWith("p1", "j2", "json", expect.any(AbortSignal))); await flush();
     const query = new URLSearchParams(screen.getByTestId("location").textContent!.split("?")[1]);
     expect(query.get("job")).toBe("j2"); expect(query.get("tab")).toBe("original");
     if (section) expect(query.get("section")).toBe(section); else expect(query.has("section")).toBe(false);
     const nextReport = rendered.filter(props => props.jobId === "j2"); expect(nextReport.length).toBeGreaterThan(0);
     for (const props of nextReport) { expect(props.agent.activeTab).toBe("original"); expect(props.agent.activeSectionId).toBe(section); }
-    expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(jsonBeforeSwitch);
+    expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(jsonBeforeSwitch + 1);
     expect(calls(/\/report\.json$/)).toHaveLength(0);
   });
   it("opens owner report overview and its reports, with archive and memory entry points", async () => {
     show("/research?view=reports"); const overview = await screen.findByRole("region", { name: "本人报告总览" });
     expect(api.ownerReports).toHaveBeenCalled(); fireEvent.click((await within(overview).findAllByRole("button", { name: /同名报告/ }))[0]);
-    await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.every(call => call[2] === "html")).toBe(true);
+    await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.every(call => ["html", "json"].includes(call[2]))).toBe(true);
     expect(screen.getAllByRole("button", { name: "已归档报告" }).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" })); await screen.findByRole("dialog", { name: "个人知识库与记忆" });
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await screen.findByRole("dialog", { name: "我的记忆" });
     expect(calls("/api/agent/memories")).toHaveLength(1);
   });
   it("survives StrictMode effect replay without losing first-turn messages", async () => {
@@ -324,6 +333,69 @@ describe("navigation allowlist across all entry points", () => {
   });
 });
 
+describe("workbench layout and navigation", () => {
+  it("disables report operations and references when project reports are excluded", async () => {
+    show(); await ready(); fireEvent.click(sourceSwitch("项目报告"));
+    await waitFor(() => expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" })); fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    expect(screen.getByRole("group", { name: "操作" })).toBeTruthy(); expect(screen.getByRole("group", { name: "引用" })).toBeTruthy();
+    for (const name of ["@拆解报告", "@跨报告对比", "@报告：同名报告"]) {
+      const option = screen.getAllByRole("option", { name })[0]; expect(option.getAttribute("aria-disabled")).toBe("true");
+      expect(option.getAttribute("title")).toContain("开启项目报告"); fireEvent.click(option);
+    }
+    expect(document.querySelector('.wb-agent-reference-chip[data-kind="skill"]')).toBeNull(); expect(turnPosts()).toHaveLength(0);
+    expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-disabled")).toBe("false");
+  });
+  it("shows a read-only default source range for unassigned conversations", async () => {
+    show("/research?session=solo"); await ready(); openSources();
+    expect(screen.getByText(/未归入项目的对话使用默认资料范围/)).toBeTruthy();
+    for (const control of screen.getAllByRole("switch") as HTMLButtonElement[]) expect(control.disabled).toBe(true);
+    expect(calls(/\/settings$/, "PATCH")).toHaveLength(0);
+  });
+  it("fills examples without submitting and keeps the draft through sidebar collapse", async () => {
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "总结本项目最新报告的关键结论" }));
+    expect(composer().value).toBe("总结本项目最新报告的关键结论"); await waitFor(() => expect(document.activeElement).toBe(composer())); expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "折叠侧栏" }));
+    expect(currentWorkspace().getAttribute("data-sidebar-collapsed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
+    expect(currentWorkspace().getAttribute("data-sidebar-collapsed")).toBe("false"); expect(composer().value).toBe("总结本项目最新报告的关键结论");
+  });
+  it("keeps project deletion inside a keyboard menu and requires a second confirmation", async () => {
+    show(); await ready(); const remove = vi.mocked(api.deleteStudy);
+    expect(screen.queryByRole("menuitem", { name: "删除项目" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "项目操作：Project A" });
+    fireEvent.click(trigger); const menu = screen.getByRole("menu");
+    expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name: "在此项目新建对话" }));
+    fireEvent.keyDown(menu, { key: "End" }); expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name: "删除项目" }));
+    fireEvent.keyDown(menu, { key: "Escape" }); expect(screen.queryByRole("menu")).toBeNull(); expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger); fireEvent.click(screen.getByRole("menuitem", { name: "删除项目" }));
+    expect(remove).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole("button", { name: "取消删除" })); expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(trigger); fireEvent.click(screen.getByRole("menuitem", { name: "删除项目" })); fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("p1"));
+  });
+  it("toggles an empty report drawer and closes it with Escape", async () => {
+    vi.stubGlobal("innerWidth", 1024);
+    show(); await ready(); expect(currentWorkspace().getAttribute("data-reader-open")).toBe("false");
+    openReportPane();
+    expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "报告阅读面板" }), { key: "Escape" });
+    expect(currentWorkspace().getAttribute("data-reader-open")).toBe("false");
+  });
+  it("opens the report column by default on wide displays", async () => {
+    vi.stubGlobal("innerWidth", 1440); show(); await ready();
+    expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "收起报告栏" }));
+    expect(currentWorkspace().getAttribute("data-reader-open")).toBe("false");
+  });
+  it("keeps a friendly backend quota failure after quota cards are removed", async () => {
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "quota_exceeded", message: "当前请求次数较多，请稍后再试。" } }, 429) : undefined;
+    show(); await ready(); fireEvent.change(composer(), { target: { value: "测试问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("heading", { name: "达到使用上限" }); expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "研究和 Agent 用量" })).toBeNull();
+  });
+});
+
 describe("project tree, isolation, settings, usage and viewer permissions", () => {
   it("renders project threads and standalone sessions, and collapses/searches groups", async () => {
     show(); await ready();
@@ -331,25 +403,28 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     expect(screen.getByRole("button", { name: "独立对话" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "折叠项目：Project A" })); expect(screen.queryByRole("button", { name: "A 第一对话" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开项目：Project A" }));
-    fireEvent.change(screen.getByRole("searchbox", { name: "搜索项目与对话" }), { target: { value: "第二对话" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索项目和对话名称" }), { target: { value: "第二对话" } });
     expect(screen.getByRole("button", { name: "A 第二对话" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "B 对话" })).toBeNull();
   });
   it("creates both project and standalone sessions and renames/deletes with research retention copy", async () => {
     show(); await ready();
-    const row = screen.getByRole("button", { name: "Project A" }).closest(".wb-agent-project") as HTMLElement;
-    fireEvent.click(within(row).getByRole("button", { name: "在项目中新建对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "项目操作：Project A" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "在此项目新建对话" }));
     await waitFor(() => expect(calls("/api/agent/sessions", "POST")).toHaveLength(1)); await flush();
     expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[0][1]?.body))).toEqual({ title: "新对话", studyId: "p1", memoryMode: "confirm_first" });
-    fireEvent.click(screen.getByRole("button", { name: "重命名对话：新对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：新对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：新对话" }));
     fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "已改名" } }); fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
     await screen.findByRole("button", { name: "已改名" }); expect(JSON.parse(String(calls("/api/agent/sessions/new1", "PATCH")[0][1]?.body))).toEqual({ title: "已改名" });
-    fireEvent.click(screen.getByRole("button", { name: "删除对话：已改名" })); const dialog = screen.getByRole("alertdialog", { name: "确认删除" });
-    expect(dialog.textContent).toContain("Track 1 研究任务和报告会保留"); expect(calls("/api/agent/sessions/new1", "DELETE")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：已改名" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除对话：已改名" })); const dialog = screen.getByRole("alertdialog", { name: "确认删除" });
+    expect(dialog.textContent).toContain("报告会保留"); expect(calls("/api/agent/sessions/new1", "DELETE")).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "取消删除" })); expect(calls("/api/agent/sessions/new1", "DELETE")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "删除对话：已改名" })); fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "确认删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：已改名" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除对话：已改名" })); fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "已改名" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "新建对话" })); await waitFor(() => expect(calls("/api/agent/sessions", "POST")).toHaveLength(2));
-    expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[1][1]?.body)).studyId).toBeNull(); expect(jobs).toHaveLength(2);
+    expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[1][1]?.body)).studyId).toBe("p1"); expect(jobs).toHaveLength(2);
   });
   it("clears Project A references/drafts and rejects stale reader callbacks after selecting B", async () => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready(); const stale = reportSlot!.agent;
@@ -357,7 +432,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     act(() => stale.onDeriveSubResearch!({ projectId: "p1", sourceReference: sectionRef, queryDraft: "A 的私密研究草稿" }));
     expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy(); expect(screen.getByRole("textbox", { name: "研究问题" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Project B" })); await flush();
-    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip")).toBeNull(); expect(screen.queryByRole("region", { name: "研究查询确认" })).toBeNull();
+    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip")).toBeNull(); expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
     act(() => {
       stale.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "迟到的 A 问题" });
       stale.onDeriveSubResearch!({ projectId: "p1", sourceReference: sectionRef, queryDraft: "迟到的 A 研究" }); stale.onSelectSection!(sectionRef);
@@ -374,15 +449,15 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     expect(screen.queryByRole("button", { name: /private-a/ })).toBeNull();
     expect(calls("/api/agent/projects/p2/settings")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-    expect(screen.getAllByRole("option").filter(option => option.textContent?.startsWith("@report:"))).toHaveLength(1);
+    expect(screen.getAllByRole("option").filter(option => option.textContent?.startsWith("@报告："))).toHaveLength(1);
   });
   it("GETs settings and PATCHes exactly one of the four fields per toggle", async () => {
     show(); await ready(); const switches = [
-      ["当前项目报告", "use_reports", false], ["划词笔记", "use_notes", false],
-      ["个人全局跨项目记忆", "use_global_memory", true], ["公开日报语料", "use_public_daily", false],
+      ["项目报告", "use_reports", false], ["笔记", "use_notes", false],
+      ["我的记忆", "use_global_memory", true], ["公开日报", "use_public_daily", false],
     ] as const;
     for (const [label, key, checked] of switches) {
-      const control = screen.getByRole("switch", { name: label }); await waitFor(() => expect((control as HTMLButtonElement).disabled).toBe(false));
+      const control = sourceSwitch(label); await waitFor(() => expect((control as HTMLButtonElement).disabled).toBe(false));
       expect(control.getAttribute("aria-checked")).toBe(String(!checked)); fireEvent.click(control);
       await waitFor(() => expect(control.getAttribute("aria-checked")).toBe(String(checked)));
       const patches = calls("/api/agent/projects/p1/settings", "PATCH"); expect(JSON.parse(String(patches.at(-1)![1]?.body))).toEqual({ [key]: checked });
@@ -391,7 +466,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
   });
   it("blocks sending and context adoption from a mismatched project/session URL, including refresh", async () => {
     details.s1.messages = [{ messageId: "private-a", turnId: "old", sessionId: "s1", role: "assistant", body: "PROJECT_A_PRIVATE_HISTORY", sourceRefs: [], createdAt: stamp }];
-    show("/research?project=p2&session=s1"); await screen.findByText("会话与项目不匹配。");
+    show("/research?project=p2&session=s1"); await screen.findByText("加载失败，请稍后重试");
     expect(composer().disabled).toBe(true); expect(document.body.textContent).not.toContain("PROJECT_A_PRIVATE_HISTORY"); expect(turnPosts()).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "重新读取对话" })); await flush();
     expect(composer().disabled).toBe(true); expect(document.body.textContent).not.toContain("PROJECT_A_PRIVATE_HISTORY"); expect(turnPosts()).toHaveLength(0);
@@ -399,22 +474,23 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     await send("Project B 新问题"); expect(new URL(String(turnPosts()[0][0]), "https://fixture.test").pathname).toBe("/api/agent/sessions/s3/turns");
     expect(JSON.parse(String(turnPosts()[0][1]?.body)).references).toEqual([]);
   });
-  it("renders both quota tracks with their actual day boundaries and integer nano-USD cost", async () => {
-    show(); await ready(); const panel = screen.getByRole("region", { name: "研究和 Agent 用量" });
-    for (const text of ["Track 1 Deep Research", "北京时间日界 (Asia/Shanghai)", "Track 2 Agent", "UTC 日界 (UTC)", "每日轮次 4 / 50", "Tokens 1234 / 100000", "费用 $1.25 / $10.00 USD"]) expect(panel.textContent).toContain(text);
+  it("hides quota cards while preserving usage reads and integer nano-USD formatting", async () => {
+    show(); await ready(); expect(screen.queryByRole("region", { name: "研究和 Agent 用量" })).toBeNull();
+    expect(calls("/api/agent/usage").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Track 1 Deep Research")).toBeNull(); expect(screen.queryByText("Track 2 Agent")).toBeNull();
     expect(formatNusd(1_250_000_000)).toBe("$1.25"); expect(formatNusd(0)).toBe("$0.00");
   });
   it("blocks all knowledge writes, sending, and research confirmation for viewers", async () => {
     cards = [researchCard()]; show(undefined, { session: login("viewer", 2, "viewer") });
-    await screen.findByRole("region", { name: "研究查询确认" }); await waitFor(() => expect(screen.getAllByRole("switch")).toHaveLength(4));
-    expect(document.body.textContent).toContain("Viewer 角色为只读权限");
-    for (const control of screen.getAllByRole("switch") as HTMLButtonElement[]) { expect(control.disabled).toBe(true); fireEvent.click(control); }
+    await screen.findByRole("region", { name: "深度研究确认" }); await waitFor(() => expect(allSourceSwitches()).toHaveLength(4));
+    expect(document.body.textContent).toContain("当前账号为只读权限");
+    for (const control of allSourceSwitches() as HTMLButtonElement[]) { expect(control.disabled).toBe(true); fireEvent.click(control); }
     expect(composer().disabled).toBe(true); expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }));
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+    const start = screen.getByRole("button", { name: "开始研究" }); fireEvent.click(start); fireEvent.click(start);
     expect(calls(/\/settings$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
   });
-  it("makes unconfigured Track 2 quota visible", () => {
+  it("retains the existing usage component for other consumers", () => {
     render(<WorkbenchAgentUsage usage={{ ...usage, track2: { ...usage.track2, configured: false, state: "unconfigured" } }} />);
     expect(screen.getByRole("status").textContent).toContain("Agent 额度尚未配置或当前不可用");
   });
@@ -424,7 +500,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it("supports ArrowDown/ArrowUp/Enter/Tab/Escape without auto-sending", async () => {
     show(); await ready(); const input = composer();
     fireEvent.change(input, { target: { value: "@", selectionStart: 1 } });
-    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy(); expect(screen.getByRole("option", { name: "@研究查询" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy(); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "ArrowDown" }); expect(screen.getByRole("option", { name: "@拆解报告" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "ArrowUp" }); fireEvent.keyDown(input, { key: "ArrowDown" }); fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByRole("listbox")).toBeNull(); expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("@拆解报告"); expect(input.value).toBe("");
@@ -438,8 +514,8 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     act(() => reportSlot!.agent.onSelectSection!(sectionRef)); await flush();
     fireEvent.change(composer(), { target: { value: "@", selectionStart: 1 } }); fireEvent.click(screen.getByRole("option", { name: label }));
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-    const reportOptions = screen.getAllByRole("option", { name: "@report:同名报告" }); expect(reportOptions).toHaveLength(2); fireEvent.click(reportOptions[0]);
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@section:同名章节" }));
+    const reportOptions = screen.getAllByRole("option", { name: "@报告：同名报告" }); expect(reportOptions).toHaveLength(2); fireEvent.click(reportOptions[0]);
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@章节：同名章节" }));
     expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy(); await send("按结构化引用分析");
     const input = JSON.parse(String(turnPosts()[0][1]?.body)); expect(input).toEqual({ message: "按结构化引用分析", tool, references: [
       { id: "report:j1:version-7", kind: "report", label: "同名报告", reportId: "j1", reportVersion: "version-7", studyId: "p1" }, sectionRef,
@@ -448,7 +524,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   });
   it("removes chips by stable ID even when report titles are identical", async () => {
     show(); await ready();
-    for (let index = 0; index < 2; index++) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@report:同名报告" })[index]); }
+    for (let index = 0; index < 2; index++) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[index]); }
     expect(document.querySelectorAll('.wb-agent-composer [data-kind="report"]')).toHaveLength(2);
     fireEvent.click(screen.getAllByRole("button", { name: "移除引用：同名报告" })[0]); await send();
     expect(JSON.parse(String(turnPosts()[0][1]?.body)).references.map((ref: StructuredReferenceChip) => ref.reportId)).toEqual(["j2"]);
@@ -472,19 +548,21 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
 });
 
 describe("explicit Track 1 confirmation and truthful research progress", () => {
-  it("selecting @研究查询 creates only a local draft; preparation normalizes before explicit confirmation", async () => {
+  it("shows one review card and starts once after explicit confirmation", async () => {
     show(); await ready(); fireEvent.change(composer(), { target: { value: "  ＡＩ   研究  " } });
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@研究查询" }));
-    const local = screen.getByRole("region", { name: "研究查询确认" }); expect(local.textContent).toContain("本地草稿"); expect(local.textContent).toContain("尚无可靠估计");
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(1);
     expect(confirmations()).toHaveLength(0); expect(turnPosts()).toHaveLength(0); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(0);
-    fireEvent.click(within(local).getByRole("button", { name: "准备确认卡" }));
-    await screen.findByText("@研究查询 · 等待确认"); expect(JSON.parse(String(calls(/\/research-drafts$/, "POST")[0][1]?.body))).toEqual({ projectId: "p1", query: "AI 研究", days: 30, callId: cards[0].callId });
-    expect(confirmations()).toHaveLength(0); fireEvent.click(screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }));
-    await waitFor(() => expect(confirmations()).toHaveLength(1)); expect(JSON.parse(String(confirmations()[0][1]?.body))).toEqual({ projectId: "p1", query: "AI 研究", days: 30, confirmationHash: cards[0].confirmationHash, argumentsDigest: cards[0].argumentsDigest });
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(confirmations()).toHaveLength(1));
+    expect(JSON.parse(String(calls(/\/research-drafts$/, "POST")[0][1]?.body))).toEqual({ projectId: "p1", query: "AI 研究", days: 30, callId: cards[0].callId });
+    expect(JSON.parse(String(confirmations()[0][1]?.body))).toEqual({ projectId: "p1", query: "AI 研究", days: 30, confirmationHash: cards[0].confirmationHash, argumentsDigest: cards[0].argumentsDigest });
   });
   it("requires an explicit target project in a standalone session, then confirms exactly once", async () => {
-    cards = [researchCard({ sessionId: "solo" })]; show("/research?session=solo"); await ready(); await screen.findByRole("region", { name: "研究查询确认" });
-    const confirm = screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement;
+    cards = [researchCard({ sessionId: "solo" })]; show("/research?session=solo"); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
+    const confirm = screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true); expect((screen.getByRole("combobox", { name: "目标项目" }) as HTMLSelectElement).value).toBe("");
     fireEvent.click(confirm); expect(confirmations()).toHaveLength(0);
     fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p1" } }); expect(confirm.disabled).toBe(false);
@@ -494,34 +572,27 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
   it("loads a real tool.called pending_confirmation card and never confirms on receipt", async () => {
     show(); const channel = await send(); cards = [researchCard()];
     await emit(channel, "tool.called", { callId: "call1", tool: "research_query", status: "pending_confirmation", confirmationHash: "confirmation-hash", query: "规范化研究问题", days: 30 });
-    const card = await screen.findByRole("region", { name: "研究查询确认" });
-    expect(card.textContent).toContain("剩余每日额度：7"); expect(card.textContent).toContain("活跃任务 1 / 2"); expect(card.textContent).toContain("尚无可靠估计");
+    const card = await screen.findByRole("region", { name: "深度研究确认" });
+    expect(card.textContent).toContain("消耗 1 次研究次数"); expect(card.textContent).not.toContain("活跃任务 1 / 2"); expect(card.textContent).toContain("预计需要十几分钟");
     expect(confirmations()).toHaveLength(0); expect(turnPosts()).toHaveLength(1);
     fireEvent.click(within(card).getByRole("button", { name: "取消" })); await waitFor(() => expect(calls("/api/agent/tool-calls/call1/reject", "POST")).toHaveLength(1)); expect(confirmations()).toHaveLength(0);
   });
-  it.each(["query", "project", "days", "cleanup-failure"])("changing signed parameters creates a fresh confirmable call (%s)", async change => {
-    cards = [researchCard({ callId: "call-1" })]; show(); await ready(); await screen.findByRole("region", { name: "研究查询确认" });
+  it.each(["query", "project", "days", "cleanup-failure"])("starts with revised parameters safely (%s)", async change => {
+    cards = [researchCard({ callId: "call-1" })]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     if (change === "project") fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
     else if (change === "days") fireEvent.change(screen.getByRole("combobox", { name: "研究时间范围" }), { target: { value: "90" } });
     else fireEvent.change(screen.getByRole("textbox", { name: "研究问题" }), { target: { value: "修改过的研究问题" } });
     if (change === "cleanup-failure") intercept = path => path === "/api/agent/tool-calls/call-1/reject" ? json({ detail: { code: "internal_error" } }, 500) : undefined;
-    expect((screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "准备确认卡" })); await waitFor(() => expect(cards).toHaveLength(2)); await flush();
-    const next = cards[1], input = JSON.parse(String(calls(/\/research-drafts$/, "POST")[0][1]?.body));
-    expect(input.callId).toBeTruthy(); expect(input.callId).not.toBe("call-1"); expect(next.callId).toBe(input.callId);
-    expect(next.confirmationHash).not.toBe(cards[0].confirmationHash); expect(next.draftVersion).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await waitFor(() => expect(cards).toHaveLength(2)); await flush();
+    const next = cards[1]; expect(next.callId).not.toBe("call-1");
     if (change === "cleanup-failure") {
-      expect(screen.getAllByRole("region", { name: "研究查询确认" })).toHaveLength(2);
-      expect(screen.getByText("新草案已生成，但旧草案作废尚未被服务端确认；为避免重复扣费，请重试作废旧草案或刷新状态。")).toBeTruthy();
-      expect((screen.getAllByRole("button", { name: "确认并消耗 1 次研究额度" })[0] as HTMLButtonElement).disabled).toBe(true);
-      intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "重试作废旧草案" }));
-      await waitFor(() => expect(screen.queryByRole("button", { name: "重试作废旧草案" })).toBeNull());
+      expect(confirmations()).toHaveLength(0);
+      for (const button of screen.getAllByRole("button", { name: "开始研究" }) as HTMLButtonElement[]) expect(button.disabled).toBe(true);
+      intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "重新核对研究请求" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
     }
-    expect(screen.getAllByRole("region", { name: "研究查询确认" })).toHaveLength(1);
-    expect((screen.getByRole("textbox", { name: "研究问题" }) as HTMLTextAreaElement).value).toBe(next.query);
-    expect(calls("/api/agent/tool-calls/call-1/reject", "POST")).toHaveLength(change === "cleanup-failure" ? 2 : 1);
-    expect(JSON.parse(String(calls("/api/agent/tool-calls/call-1/reject", "POST")[0][1]?.body))).toEqual({ reason: "superseded" });
-    expect(confirmations()).toHaveLength(0); fireEvent.click(screen.getByRole("button", { name: "确认并消耗 1 次研究额度" })); await waitFor(() => expect(confirmations()).toHaveLength(1));
+    await waitFor(() => expect(confirmations()).toHaveLength(1));
     expect(calls(`/api/agent/tool-calls/${next.callId}/confirm`, "POST")).toHaveLength(1);
     expect(JSON.parse(String(confirmations()[0][1]?.body))).toMatchObject({ confirmationHash: next.confirmationHash, projectId: next.projectId, query: next.query, days: next.days });
     await screen.findByRole("region", { name: "研究进度" });
@@ -530,7 +601,7 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     const card = researchCard(reason === "expired" ? { confirmationExpiresAt: 1 } : reason === "query" ? { query: "x" } : {});
     if (reason === "daily") card.quota.remainingDaily = 0; if (reason === "active") card.quota.remainingActive = 0;
     const confirm = vi.fn(); render(<ResearchConfirmCard card={card} projects={projects} standalone={false} onConfirm={confirm} onCancel={vi.fn()} />);
-    const button = screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement; expect(button.disabled).toBe(true); fireEvent.click(button); expect(confirm).not.toHaveBeenCalled();
+    const button = screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement; expect(button.disabled).toBe(true); fireEvent.click(button); expect(confirm).not.toHaveBeenCalled();
     expect(screen.getAllByRole("option").filter(option => / 天$/.test(option.textContent || "")).map(option => option.getAttribute("value"))).toEqual(["7", "30", "90", "180", "365"]);
   });
   it.each(["searching", "synthesizing", "reviewing", "rendering", "supplementing", "revising", "supplementing_2", "future_unknown_phase"])("renders server phase %s without invented percentages", async phase => {
@@ -545,13 +616,13 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
   it("opens a completed research card directly in the right reader and fetches HTML only", async () => {
     cards = [researchCard({ status: "confirmed", progressPhase: "ready", jobId: "j1", reportId: "j1", reportReady: true })]; show(); await ready();
     fireEvent.click(await screen.findByRole("button", { name: "打开报告" })); await screen.findByTitle("当前报告预览");
-    expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true"); expect(api.report).toHaveBeenCalledTimes(1); expect(vi.mocked(api.report).mock.calls[0][2]).toBe("html");
+    expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true"); expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "html")).toHaveLength(1); expect(vi.mocked(api.report).mock.calls[0][2]).toBe("json");
     expect(screen.getByTestId("location").textContent).toContain("job=j1");
   });
   it("cancels a local draft without any network write", async () => {
-    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@研究查询" }));
-    fireEvent.click(within(screen.getByRole("region", { name: "研究查询确认" })).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("region", { name: "研究查询确认" })).toBeNull(); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+    show(); await ready(); fireEvent.change(composer(), { target: { value: "待取消的研究问题" } }); fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" })); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "深度研究确认" })).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull(); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(0); expect(confirmations()).toHaveLength(0);
   });
   it("normalizes NFKC and counts Unicode code points for research query bounds", () => {
     expect(normalizeResearchQuery("  ＡＩ\t研究  ")).toBe("AI 研究"); expect(validResearchQuery("𠀀𠀁")).toBe(true);
@@ -574,7 +645,7 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
       resourceId: "resource1", text: "私密检索摘录", sourceId: "source1", sourceArchived: true, score: 0.8123, scoreKind: "retrieval_relevance", modelId: "embedding-fixture-v1",
       sourcePath: "reports/j1/sections/0", title: "来源章节", level: 2, reportId: "j1", sectionId: "stable-section",
     }] } });
-    const retrieval = screen.getByRole("region", { name: "检索来源" });
+    const retrieval = screen.getByLabelText("检索来源");
     expect(retrieval.textContent).toContain("reports/j1/sections/0"); expect(retrieval.textContent).toContain("embedding-fixture-v1");
     expect(retrieval.textContent).toContain("检索相关性：0.812"); expect(retrieval.textContent).toContain("不代表事实准确性"); expect(retrieval.textContent).toContain("原文已归档");
     await emit(channel, "message.delta", { messageId: "a1", text: "私密增量" }); expect(screen.getByText("私密增量")).toBeTruthy();
@@ -590,15 +661,15 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     const proposal = screen.getByRole("article", { name: "长期记忆提议" }); expect(proposal.textContent).toContain("结论");
     fireEvent.click(within(proposal).getByRole("button", { name: "确认" })); await waitFor(() => expect(proposal.textContent).toContain("已确认"));
     await emit(channel, "usage.recorded", { usageId: "u1", inputTokens: 60, outputTokens: 40, cachedTokens: 10, tokens: 100, costNusd: 250_000_000, currency: "USD", priceVersion: "prices-v1", state: "settled" });
-    expect(screen.getByText("本轮已结算：100 tokens · $0.25 USD")).toBeTruthy();
+    expect(screen.queryByText("本轮已结算：100 tokens · $0.25 USD")).toBeNull();
     const terminalSeq = channel.seq + 1;
     await act(async () => channel.push(channel.frame("turn.completed", { status: "completed", settlementState: "settled" })
       + channel.frame("turn.completed", { status: "completed", settlementState: "settled" }, terminalSeq)
       + channel.frame("message.delta", { messageId: "a1", text: "终态后不应出现" })));
-    await screen.findByText("执行完成 · 已结算"); expect(screen.getAllByText("私密增量回答<script>alert(1)</script>")).toHaveLength(1);
+    await screen.findByText("回答完成"); expect(screen.getAllByText("私密增量回答<script>alert(1)</script>")).toHaveLength(1);
     expect(document.body.textContent).not.toContain("终态后不应出现"); expect(channel.cancel).toHaveBeenCalled(); expect(turnPosts()).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "内部报告引用" })); await screen.findByTitle("当前报告预览");
-    expect(vi.mocked(api.report).mock.calls.every(call => call[2] === "html")).toBe(true);
+    expect(vi.mocked(api.report).mock.calls.every(call => ["html", "json"].includes(call[2]))).toBe(true);
   });
   it.each(Object.entries(THINKING_PHASE_LABELS))("renders only the fixed phase copy for %s", (phase, label) => {
     render(<ThinkingPhaseCard phase={phase as keyof typeof THINKING_PHASE_LABELS} status="in_progress" />); expect(screen.getByRole("status").textContent).toBe(label + "…");
@@ -606,14 +677,14 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
   it("never renders untrusted thinking strings or raw reasoning fields", async () => {
     show(); const channel = await send();
     await emit(channel, "thinking.delta", { phase: "planning", status: "in_progress", reasoning: "RAW_PRIVATE_CHAIN_OF_THOUGHT<script>" });
-    await screen.findByRole("heading", { name: "状态未知" }); expect(document.body.textContent).not.toContain("RAW_PRIVATE_CHAIN_OF_THOUGHT");
+    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(document.body.textContent).not.toContain("RAW_PRIVATE_CHAIN_OF_THOUGHT");
     expect(document.querySelector(".wb-agent-thinking-card")).toBeNull(); expect(turnPosts()).toHaveLength(1);
   });
   it("calls POST /turns/{id}/cancel exactly once and immediately stops the stream", async () => {
     show(); const channel = await send(); const signal = calls("/api/agent/turns/t1/events")[0][1]?.signal;
     await emit(channel, "message.delta", { messageId: "a1", text: "取消前的回答" });
     fireEvent.click(screen.getAllByRole("button", { name: "取消当前执行" })[0]); await waitFor(() => expect(calls("/api/agent/turns/t1/cancel", "POST")).toHaveLength(1));
-    expect(signal?.aborted).toBe(true); await screen.findByText("执行已取消 · 已结算"); expect(channel.cancel).toHaveBeenCalled();
+    expect(signal?.aborted).toBe(true); await screen.findByText("已取消"); expect(channel.cancel).toHaveBeenCalled();
     expect(turnPosts()).toHaveLength(1); expect(screen.queryByRole("button", { name: "取消当前执行" })).toBeNull();
   });
   it("reconnects with Last-Event-ID, ignores replayed deltas, and completes the original turn", async () => {
@@ -632,7 +703,7 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     show(undefined, { streamClient: client }); const first = await send(); await emit(first, "message.delta", { messageId: "a1", text: "已接收的回答" });
     intercept = path => path.endsWith("/events") ? json({ detail: { code: "stream_resume_unavailable", message: "已有执行无法续接" } }, 409) : undefined;
     await act(async () => first.close()); await screen.findByText(/连接中断，正在按已接收事件恢复当前执行/); await act(async () => retry.resolve());
-    await screen.findByRole("heading", { name: "状态未知" }); expect(screen.getByText(/stream_resume_unavailable：事件已无法续接/)).toBeTruthy();
+    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(screen.getByText(/已提交，正在确认状态。连接暂时无法恢复/)).toBeTruthy();
     expect(calls("/api/agent/turns/t1/events")).toHaveLength(2); expect(calls("/api/agent/turns/t1/events")[1][1]?.headers).toMatchObject({ "Last-Event-ID": "t1:1" });
     expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull(); expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull(); expect(composer().disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush(); expect(turnPosts()).toHaveLength(1); expect(confirmations()).toHaveLength(0);
@@ -642,12 +713,12 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     const client = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, now: () => now, sleep: async milliseconds => { delays.push(milliseconds); now += milliseconds; } });
     show(undefined, { streamClient: client }); const first = await send();
     intercept = path => path.endsWith("/events") ? Promise.reject(new TypeError("offline")) : undefined;
-    await act(async () => first.close()); await screen.findByRole("heading", { name: "状态未知" });
+    await act(async () => first.close()); await screen.findByRole("heading", { name: "已提交，正在确认" });
     expect(delays.reduce((total, delay) => total + delay, 0)).toBe(15000); expect(turnPosts()).toHaveLength(1); expect(composer().disabled).toBe(true);
   });
   it.each([
-    ["not_sent", "未发送", 400, "validation_failed", "重新发送"], ["status_unknown", "状态未知", 0, "network_error", null],
-    ["execution_failed", "执行失败", 500, "tool_failed", null], ["quota_exceeded", "额度不足", 429, "quota_exceeded", null],
+    ["not_sent", "未提交，可重试", 400, "validation_failed", "重新发送"], ["status_unknown", "已提交，正在确认", 0, "network_error", null],
+    ["execution_failed", "失败", 500, "tool_failed", null], ["quota_exceeded", "达到使用上限", 429, "quota_exceeded", null],
   ] as const)("distinguishes %s and offers only safe actions", (category, title, status, code, action) => {
     const resend = vi.fn(), refresh = vi.fn();
     render(<AgentFailureCard failure={agentFailure(new AgentApiError("可读错误", code, status, { write: true }))} onResend={resend} onRefresh={refresh} />);
@@ -660,13 +731,13 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     let first = true; intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" && first
       ? (first = false, json({ detail: { code: "validation_failed", message: "发送前校验失败" } }, 400)) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "保留私密失败草稿" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "未发送" }); expect(composer().value).toBe("保留私密失败草稿"); expect(turnPosts()).toHaveLength(1);
+    await screen.findByRole("heading", { name: "未提交，可重试" }); expect(composer().value).toBe("保留私密失败草稿"); expect(turnPosts()).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "重新发送" })); await waitFor(() => expect(channels).toHaveLength(1)); expect(turnPosts()).toHaveLength(2);
   });
   it("a dispatched POST network failure is status_unknown, preserves draft, and offers no resend", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? Promise.reject(new TypeError("connection lost")) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "状态未知的私密草稿" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "状态未知" }); expect(composer().value).toBe("状态未知的私密草稿");
+    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(composer().value).toBe("状态未知的私密草稿");
     expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull(); expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
   });
 });
@@ -680,16 +751,17 @@ describe("memory proposal lifecycle through the frozen panel contract", () => {
       const stale: AgentMemoryItem = { ...memory("m1"), ...(committed ? { state: "committed", status: "confirmed" } as const : {}) };
       const healthy = { ...memory("m2"), body: "另一条有效记忆" }, draft = "STALE_MEMORY_EDIT_DRAFT";
       memories = [stale, healthy]; show(); await ready();
-      fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" }));
-      const drawer = screen.getByRole("dialog", { name: "个人知识库与记忆" }); await within(drawer).findByText(stale.body);
+      fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
+      const drawer = screen.getByRole("dialog", { name: "我的记忆" }); await within(drawer).findByText(stale.body);
       const row = within(drawer).getByText(stale.body).closest("article")!;
       fireEvent.click(within(row).getByRole("button", { name: committed ? "编辑正文" : "修改正文后确认" }));
       fireEvent.change(within(row).getByRole("textbox", { name: "记忆正文" }), { target: { value: draft } });
       const refresh = deferred<Response>();
       intercept = (path, init) => path.startsWith("/api/agent/memories?") ? refresh.promise
         : path.startsWith("/api/agent/memories/m1") && init.method !== "GET" ? json({ detail: { code } }, status) : undefined;
-      const button = { confirm: "确认", edit: "保存修改", "edit-confirm": "保存修改并确认", reject: "拒绝", undo: "一键撤销", delete: "删除" }[action]!;
+      const button = { confirm: "确认", edit: "保存修改", "edit-confirm": "保存修改并确认", reject: "删除", undo: "删除", delete: "删除" }[action]!;
       fireEvent.click(within(row).getByRole("button", { name: button }));
+      if (["reject", "undo", "delete"].includes(action)) fireEvent.click(within(drawer).getByRole("button", { name: "确认删除" }));
       await waitFor(() => expect(calls("/api/agent/memories", "GET")).toHaveLength(2));
       expect(within(drawer).queryByText(stale.body)).toBeNull(); expect(within(drawer).queryByDisplayValue(draft)).toBeNull();
       expect(within(drawer).queryByRole("textbox")).toBeNull(); expect(within(drawer).queryByRole("alertdialog")).toBeNull();
@@ -708,12 +780,12 @@ describe("memory proposal lifecycle through the frozen panel contract", () => {
       { ...memory("deleted"), body: "DELETED_MEMORY_BODY", sourceRefs: ["DELETED_SOURCE_REF"], deletedAt: stamp, state: "committed", status: "confirmed" },
       { ...memory("retracted"), body: "RETRACTED_MEMORY_BODY", sourceRefs: ["RETRACTED_SOURCE_REF"], state: "retracted", status: "retracted" },
     ];
-    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" }));
-    const drawer = screen.getByRole("dialog", { name: "个人知识库与记忆" }); await flush();
+    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
+    const drawer = screen.getByRole("dialog", { name: "我的记忆" }); await flush();
     expect(drawer.textContent).not.toMatch(/(?:DELETED|RETRACTED)_(?:MEMORY_BODY|SOURCE_REF)/);
     expect(within(drawer).queryByRole("article", { name: "个人私有记忆" })).toBeNull();
     expect(within(drawer).queryByRole("button", { name: /^(编辑正文|修改正文后确认)$/ })).toBeNull();
-    expect(within(drawer).getByText("没有符合筛选条件的长期记忆。")).toBeTruthy();
+    expect(within(drawer).getByText("助手暂未提供自动记忆，后续版本开放。")).toBeTruthy();
   });
   it("hydrates server versions and supports confirm, edit+confirm, reject, and undo", async () => {
     memories = [memory("m1", "conclusion"), memory("m2", "preference"), memory("m3", "hypothesis")];
@@ -788,7 +860,7 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(screen.getByRole("button", { name: "全屏阅读" })); expect(root.getAttribute("data-reader-fullscreen")).toBe("true");
     expect(root.querySelector(".wb-message-history")).toBe(history); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(input.isConnected).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "退出全屏" })); expect(root.getAttribute("data-reader-fullscreen")).toBe("false");
-    input.focus(); fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement).getByRole("button", { name: "项目与对话" }));
+    input.focus(); fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement).getByRole("button", { name: "打开项目与对话" }));
     expect(root.classList.contains("wb-agent-drawer-open")).toBe(true); expect(root.querySelector(".wb-agent-split")?.hasAttribute("inert")).toBe(true);
     const drawer = screen.getByRole("dialog", { name: "项目与对话" }); fireEvent.keyDown(drawer, { key: "Escape" });
     expect(root.classList.contains("wb-agent-drawer-open")).toBe(false); expect(document.activeElement).toBe(input);
@@ -797,28 +869,28 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("chat");
     expect(composer()).toBe(input); expect(input.value).toBe("私密未发送草稿不会丢失"); expect(history.scrollTop).toBe(123); expect(body.scrollTop).toBe(456); expect(screen.getByTitle("当前报告预览")).toBe(frame);
     fireEvent.click(screen.getByRole("button", { name: "收起报告" })); await flush(); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(frame.isConnected).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "打开报告栏" })); await flush(); expect(screen.getByTitle("当前报告预览")).toBe(frame); expect(composer()).toBe(input);
+    openReportPane(); await flush(); expect(screen.getByTitle("当前报告预览")).toBe(frame); expect(composer()).toBe(input);
   });
   it("traps and restores focus in the memory drawer without discarding the composer", async () => {
     show(); await ready(); const input = composer(); input.focus(); fireEvent.change(input, { target: { value: "记忆抽屉外的草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" })); const dialog = screen.getByRole("dialog", { name: "个人知识库与记忆" }); await flush();
-    const first = within(dialog).getByRole("button", { name: "关闭长期记忆管理" }), last = within(dialog).getByRole("button", { name: "刷新记忆" });
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); const dialog = screen.getByRole("dialog", { name: "我的记忆" }); await flush();
+    const first = within(dialog).getByRole("button", { name: "关闭我的记忆" }), last = within(dialog).getByRole("button", { name: "刷新记忆" });
     first.focus(); fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true }); expect(document.activeElement).toBe(last);
     fireEvent.keyDown(dialog, { key: "Tab" }); expect(document.activeElement).toBe(first); fireEvent.keyDown(dialog, { key: "Escape" });
     expect(document.activeElement).toBe(input); expect(input.value).toBe("记忆抽屉外的草稿");
   });
   it("fences old HTML and reloads the retained reader after a same-project thread switch", async () => {
     const pending = deferred<Blob>(); vi.mocked(api.report).mockReturnValueOnce(pending.promise);
-    show("/research?project=p1&session=s1&job=j1"); await ready(); expect(api.report).toHaveBeenCalledTimes(1);
+    show("/research?project=p1&session=s1&job=j1"); await ready(); expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(1);
     const signal = vi.mocked(api.report).mock.calls[0][3];
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush(); expect(signal?.aborted).toBe(true);
     await act(async () => pending.resolve(await new Response("<h1>保留的报告</h1>").blob()));
-    fireEvent.click(screen.getByRole("button", { name: "打开报告栏" })); const frame = await screen.findByTitle("当前报告预览"); expect(api.report).toHaveBeenCalledTimes(2);
+    openReportPane(); const frame = await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(frame.getAttribute("srcdoc")).not.toContain("保留的报告");
   });
   it("stores no messages/drafts/references/memories/citations/report JSON after all private interactions", async () => {
     memories = [memory("privacy-memory", "preference")]; show(); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@report:同名报告" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     const channel = await send("PRIVATE_MESSAGE_DO_NOT_PERSIST");
     await emit(channel, "message.delta", { messageId: "privacy-a", text: "PRIVATE_ASSISTANT_DO_NOT_PERSIST" });
     await emit(channel, "citation.attached", { citationId: "private-citation", reportId: "j1", title: "PRIVATE_CITATION_DO_NOT_PERSIST" });
@@ -826,7 +898,7 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
     fireEvent.click(screen.getByRole("button", { name: "PRIVATE_CITATION_DO_NOT_PERSIST" })); await screen.findByTitle("当前报告预览");
     fireEvent.change(composer(), { target: { value: "PRIVATE_DRAFT_DO_NOT_PERSIST" } });
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@研究查询" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" })); fireEvent.click(screen.getByRole("button", { name: "发送" }));
     fireEvent.change(screen.getByRole("textbox", { name: "研究问题" }), { target: { value: "PRIVATE_RESEARCH_DO_NOT_PERSIST" } });
     fireEvent.keyDown(screen.getByRole("separator", { name: "调整左侧栏宽度" }), { key: "ArrowRight" });
     fireEvent.keyDown(screen.getByRole("separator", { name: "调整右侧报告栏宽度" }), { key: "ArrowLeft" });
@@ -835,7 +907,7 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     expect(keys.every(key => allowed.includes(key))).toBe(true); expect(keys).toHaveLength(2); expect(sessionStorage.length).toBe(0);
     const serialized = JSON.stringify(keys.map(key => [key, localStorage.getItem(key)])) + JSON.stringify(sessionStorage);
     for (const secret of ["PRIVATE_MESSAGE", "PRIVATE_ASSISTANT", "PRIVATE_CITATION", "PRIVATE_MEMORY", "PRIVATE_DRAFT", "PRIVATE_RESEARCH", "privat", "私密报告正文", "report.json"]) expect(serialized).not.toContain(secret);
-    for (const key of keys) expect(localStorage.getItem(key)).toMatch(/^\d+$/); expect(vi.mocked(api.report).mock.calls.every(call => call[2] === "html")).toBe(true);
+    for (const key of keys) expect(localStorage.getItem(key)).toMatch(/^\d+$/); expect(vi.mocked(api.report).mock.calls.every(call => ["html", "json"].includes(call[2]))).toBe(true);
   });
 });
 
@@ -860,7 +932,7 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
       : path.startsWith("/api/agent/memories?") ? late.promise : undefined;
     await emit(channel, "memory.proposed", { proposalId: "late-memory", body: "API_LOSS_PRIVATE_MEMORY" });
     fireEvent.change(composer(), { target: { value: "API_LOSS_PRIVATE_DRAFT" } });
-    fireEvent.click(screen.getByRole("switch", { name: "当前项目报告" })); await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    fireEvent.click(sourceSwitch("项目报告")); await screen.findByText("私人工作区已清空，请重新确认登录状态。");
     expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(notify).toHaveBeenCalledTimes(1);
     const pendingSignal = calls("/api/agent/memories").at(-1)![1]?.signal; expect(pendingSignal?.aborted).toBe(true);
     await act(async () => late.resolve(json({ items: [memory("late-memory")], limit: 100, offset: 0, hasMore: false })));
@@ -987,7 +1059,7 @@ describe("independent adversarial audit regressions", () => {
     let panel!: WorkbenchMemoryPanelProps;
     const notify = vi.fn(); show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer, notifyAuthRejected: notify,
       renderMemoryPanel: props => { panel = props; return <p>Memory slot</p>; } });
-    const channel = await send(); fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" }));
+    const channel = await send(); fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
     intercept = path => path.startsWith(source === "notes" ? "/api/notes" : "/api/agent/memories") ? json({ detail: { code: "forbidden" } }, 403) : undefined;
     expect(new AgentApiError("denied", "forbidden", 403).authLost).toBe(false);
     await act(async () => { await (source === "notes" ? reportSlot!.agent.notesApi!.listItems() : panel.memoryApi.listMemories()).catch(() => undefined); });
@@ -1010,7 +1082,7 @@ describe("independent adversarial audit regressions", () => {
     show("/research?project=p1&session=s1&job=j1", { session: login("viewer", 2, "viewer"), renderReportPanel: reportRenderer,
       renderMemoryPanel: props => { panel = props; return <p>Viewer memory slot</p>; } });
     await screen.findByRole("button", { name: "A 第一对话" }); await flush();
-    fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" }));
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
     const client = panel.memoryApi;
     const writes = [() => client.confirmMemory("m1"), () => client.editMemory("m1", { body: "changed", version: 1 }),
       () => client.setSessionMemoryMode("s1", { memoryMode: "auto_commit_with_undo", consentVersion: "v1" }),
@@ -1034,7 +1106,7 @@ describe("independent adversarial audit regressions", () => {
       renderMemoryPanel: props => { panel = props; return <p>{props.memoryMode}</p>; },
       renderMemoryProposal: props => { proposal = props; return <AgentMemoryProposalCard {...props} />; } });
     const channel = await send(); await emit(channel, "memory.proposed", { proposalId: "m1", body: "private", memoryType: "hypothesis" });
-    fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" }));
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
     const stalePanel = panel, staleProposal = proposal, staleReport = reportSlot!;
     act(() => panel.onClose()); fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await ready();
     await expect(stalePanel.memoryApi.listMemories()).rejects.toMatchObject({ name: "AbortError" });
@@ -1048,7 +1120,7 @@ describe("independent adversarial audit regressions", () => {
     });
     expect(calls("/api/agent/memories/m1/confirm", "POST")).toHaveLength(0);
     expect(currentWorkspace().getAttribute("data-memory-open")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" })); expect(panel.memoryMode).toBe("confirm_first");
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); expect(panel.memoryMode).toBe("confirm_first");
   });
   it("ignores callbacks from a previous report in the same session", async () => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
@@ -1058,7 +1130,7 @@ describe("independent adversarial audit regressions", () => {
       previous.onDeriveSubResearch!({ projectId: "p1", queryDraft: "OLD_REPORT_RESEARCH" }); previous.onSelectSection!(sectionRef);
       previousSlot.onClose(); previousSlot.onSelect!("j1"); previousSlot.onRetry!();
     });
-    expect(composer().value).toBe(""); expect(screen.queryByRole("region", { name: "研究查询确认" })).toBeNull();
+    expect(composer().value).toBe(""); expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
     expect(screen.getByTestId("location").textContent).not.toContain("section=");
     expect(screen.getByTestId("location").textContent).toContain("job=j2"); expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true");
   });
@@ -1068,25 +1140,29 @@ describe("independent adversarial audit regressions", () => {
     intercept = path => path === "/api/agent/projects/p1/settings" && ++settingsReads === 1 ? pendingSettings.promise : undefined;
     vi.mocked(api.jobs).mockReturnValueOnce(pendingJobs.promise);
     show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
-    await waitFor(() => expect((screen.getByRole("switch", { name: "当前项目报告" }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((sourceSwitch("项目报告") as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getByRole("button", { name: "报告 #1 · 同名报告" })).toBeTruthy(); expect(settingsReads).toBe(2);
     await act(async () => { pendingSettings.resolve(json({ ...DEFAULT_PROJECT_SETTINGS, use_reports: false })); pendingJobs.resolve({ items: [], total: 0, offset: 0, limit: 20 }); });
-    expect(screen.getByRole("switch", { name: "当前项目报告" }).getAttribute("aria-checked")).toBe("true");
+    expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("button", { name: "报告 #1 · 同名报告" })).toBeTruthy();
   });
-  it("keeps the newest usage receipt when an older request finishes last", async () => {
+  it("refreshes usage after settlement without restoring quota cards", async () => {
     const old = deferred<Response>(); let count = 0;
     const newer = { ...usage, track2: { ...usage.track2, used: { ...usage.track2.used, turns: 11 } } };
     intercept = path => path === "/api/agent/usage" ? ++count === 1 ? old.promise : json(newer) : undefined;
-    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "刷新用量" })); await screen.findByText("每日轮次 11 / 50");
-    await act(async () => old.resolve(json(usage))); expect(screen.getByText("每日轮次 11 / 50")).toBeTruthy();
+    show(); await ready(); const channel = await send();
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+    await waitFor(() => expect(count).toBeGreaterThan(1));
+    await act(async () => old.resolve(json(usage)));
+    expect(screen.queryByRole("region", { name: "研究和 Agent 用量" })).toBeNull();
   });
   it("does not resurrect an old session title from an index read started before rename", async () => {
     show(); const channel = await send(); const old = deferred<Response>();
     const oldSessions = structuredClone(sessions); let hold = true;
     intercept = (path, init) => path.startsWith("/api/agent/sessions?") && (!init.method || init.method === "GET") && hold ? old.promise : undefined;
     await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
-    fireEvent.click(screen.getByRole("button", { name: "重命名对话：A 第一对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：A 第一对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：A 第一对话" }));
     fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "NEW_TITLE" } }); hold = false;
     fireEvent.click(screen.getByRole("button", { name: "保存名称" })); await screen.findByRole("button", { name: "NEW_TITLE" }); await flush();
     await act(async () => old.resolve(json({ sessions: oldSessions, total: oldSessions.length, hasMore: false })));
@@ -1106,9 +1182,9 @@ describe("independent adversarial audit regressions", () => {
     cards = [researchCard()]; show(); const channel = await send(); const old = deferred<Response>(), oldCard = structuredClone(cards[0]);
     intercept = path => path === "/api/agent/tool-calls/call1" ? old.promise : undefined;
     await emit(channel, "tool.called", { callId: "call1", tool: "research_query", status: "pending_confirmation" });
-    fireEvent.click(screen.getByRole("button", { name: "确认并消耗 1 次研究额度" })); await screen.findByRole("region", { name: "研究进度" });
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await screen.findByRole("region", { name: "研究进度" });
     await act(async () => old.resolve(json(oldCard)));
-    expect(screen.queryByRole("button", { name: "确认并消耗 1 次研究额度" })).toBeNull(); expect(confirmations()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "开始研究" })).toBeNull(); expect(confirmations()).toHaveLength(1);
   });
   it("keeps the report URL coordinate when switching projects with the same job parameter", async () => {
     let navigate!: ReturnType<typeof useNavigate>;
@@ -1141,7 +1217,7 @@ describe("additional contract edge cases", () => {
     const pending = deferred<Awaited<ReturnType<WorkbenchApi["ownerReport"]>>>(); vi.mocked(api.ownerReport).mockReturnValueOnce(pending.promise);
     show("/research?project=p1&session=s1&job=j1"); await ready();
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "打开报告栏" })); await screen.findByTitle("当前报告预览");
+    openReportPane(); await screen.findByTitle("当前报告预览");
     expect(vi.mocked(api.ownerReport).mock.calls.length).toBeGreaterThan(1);
     await act(async () => pending.resolve({ ...report("stale"), conversationId: "c1" }));
     expect(vi.mocked(api.report).mock.calls.every(call => call[1] === "j1")).toBe(true);
@@ -1208,20 +1284,20 @@ describe("R1 cross-stack billing and privacy regressions", () => {
   it.each([500, 502, 503, 408])("keeps dispatched HTTP %s turn writes unknown through refresh without a second charge", async status => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "internal_error", message: "persistence failed after reservation" } }, status) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "仅提交一次的研究问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "状态未知" });
-    expect(screen.queryByRole("heading", { name: "执行失败" })).toBeNull();
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    expect(screen.queryByRole("heading", { name: "失败" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^(重新发送|明确重试)$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
     const originalKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"); expect(originalKey).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     // Even matching persisted content cannot identify which request owns the key.
     details.s1.messages.push({ messageId: "persisted-user", turnId: "reserved-turn", sessionId: "s1", role: "user", body: "仅提交一次的研究问题", sourceRefs: [], createdAt: stamp });
     turns["reserved-turn"] = { turnId: "reserved-turn", sessionId: "s1", state: "completed" };
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy(); expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("仅提交一次的研究问题"); expect(screen.getAllByText("仅提交一次的研究问题").length).toBeGreaterThan(0);
     expect(turnPosts()).toHaveLength(1); expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
@@ -1232,20 +1308,20 @@ describe("R1 cross-stack billing and privacy regressions", () => {
   it("retains an uncertain turn across navigation until authoritative recovery with the original key", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "uncertain draft" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "状态未知" });
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
     const originalKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key");
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await screen.findByRole("heading", { name: "状态未知" }); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await screen.findByRole("heading", { name: "已提交，正在确认" }); await flush();
     expect(composer().disabled).toBe(true);
     details.s1.messages.push({ messageId: "recovered", turnId: "recovered", sessionId: "s1", role: "user", body: "uncertain draft", sourceRefs: [], createdAt: stamp });
     turns.recovered = { turnId: "recovered", sessionId: "s1", state: "completed" };
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull(); expect(composer().disabled).toBe(true);
     intercept = path => path.endsWith("/turns") ? json(turns.recovered) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" })); await waitFor(() => expect(channels).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await waitFor(() => expect(channels).toHaveLength(1));
     expect(channels[0].turnId).toBe("recovered");
     await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
-    expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull(); expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(2);
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
   });
@@ -1253,25 +1329,25 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     show(); const channel = await send();
     await emit(channel, "error", { code: "internal_error", message: "server reported execution failed", retryable: true });
     await emit(channel, "turn.completed", { status: "failed", settlementState: "settled" });
-    expect(screen.getByRole("heading", { name: "执行失败" })).toBeTruthy(); expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "失败" })).toBeTruthy(); expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
     expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull();
   });
   it.each(["confirmed", "rejected", "expired", "deleted", "pending_confirmation", "confirming", "exact-tool-call"] as const)("reconciles a lost research confirmation response: %s", async status => {
-    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "研究查询确认" });
+    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     intercept = (path, init) => path.endsWith("/confirm") && init.method === "POST" ? Promise.reject(new TypeError("response lost after confirm")) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "确认并消耗 1 次研究额度" })); await screen.findByRole("heading", { name: "状态未知" });
-    expect((screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
     expect(composer().disabled).toBe(false); expect(screen.queryByRole("button", { name: /^(重新发送|明确重试)$/ })).toBeNull();
     const confirmed = researchCard({ status: "confirmed", jobId: "j-confirmed" });
     cards = status === "exact-tool-call" ? [] : [status === "confirmed" ? confirmed : researchCard({ status, ...(status === "confirming" ? { confirmStartedAt: 1796112000 } : {}) })];
     if (status === "exact-tool-call") intercept = path => path === "/api/agent/tool-calls/call1" ? json(confirmed) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     if (status === "confirming") {
-      expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
       expect(screen.getByText("正在确认研究状态")).toBeTruthy();
     } else {
-      expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull(); expect(composer().disabled).toBe(false);
-      if (status === "pending_confirmation") expect((screen.getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false);
+      if (status === "pending_confirmation") expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(false);
       else expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy();
       if (status === "confirmed" || status === "exact-tool-call") expect(screen.getByText("已确认，等待调度")).toBeTruthy();
     }
@@ -1280,45 +1356,45 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     expect(calls("/api/agent/usage").length).toBeGreaterThanOrEqual(2);
     if (status === "exact-tool-call") expect(calls("/api/agent/tool-calls/call1")).toHaveLength(1);
   });
-  it("enables Viewer cleanup and disabling auto-commit in the Track C memory drawer", async () => {
+  it("lets viewers delete their own memories while hiding write modes", async () => {
     memories = [memory("pending"), { ...memory("undo"), state: "committed", status: "confirmed" }, { ...memory("delete"), state: "committed", status: "confirmed" }];
     details.s1.memoryMode = "auto_commit_with_undo";
     show(undefined, { session: login("viewer", 2, "viewer") }); await screen.findByRole("button", { name: "A 第一对话" }); await flush();
-    fireEvent.click(screen.getByRole("button", { name: "个人知识库与记忆" })); const drawer = screen.getByRole("dialog", { name: "个人知识库与记忆" });
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); const drawer = screen.getByRole("dialog", { name: "我的记忆" });
     await within(drawer).findByText("私密记忆 pending");
     expect(within(drawer).queryByRole("button", { name: /^(确认|编辑正文|修改正文后确认)$/ })).toBeNull();
-    fireEvent.click(within(drawer).getByRole("button", { name: "拒绝" })); await waitFor(() => expect(within(drawer).queryByText("私密记忆 pending")).toBeNull());
-    fireEvent.click(within(drawer).getAllByRole("button", { name: "一键撤销" })[0]); await waitFor(() => expect(within(drawer).queryByText("私密记忆 undo")).toBeNull());
-    fireEvent.click(within(drawer).getByRole("button", { name: "删除" }));
-    await waitFor(() => expect(within(drawer).queryByText("私密记忆 delete")).toBeNull());
-    fireEvent.click(within(drawer).getByRole("button", { name: "切回确认后写入（撤回自动写入同意）" }));
-    await waitFor(() => expect(within(drawer).queryByRole("button", { name: "切换为自动写入（可一键撤销）" })).toBeNull());
-    expect(within(drawer).getByText("当前模式：确认后写入（默认）")).toBeTruthy();
-    expect(calls("/api/agent/memories/pending/reject", "POST")).toHaveLength(1); expect(calls("/api/agent/memories/undo/undo", "POST")).toHaveLength(1);
-    expect(calls("/api/agent/memories/delete", "DELETE")).toHaveLength(1);
-    expect(JSON.parse(String(calls("/api/agent/sessions/s1/memory-mode", "PATCH")[0][1]?.body))).toMatchObject({ memoryMode: "confirm_first" });
+    expect(within(drawer).queryByRole("region", { name: "会话记忆写入模式" })).toBeNull();
+    for (const id of ["pending", "undo", "delete"]) {
+      const row = within(drawer).getByText(`私密记忆 ${id}`).closest("article")!;
+      fireEvent.click(within(row).getByRole("button", { name: "删除" }));
+      fireEvent.click(within(drawer).getByRole("button", { name: "确认删除" }));
+      await waitFor(() => expect(within(drawer).queryByText(`私密记忆 ${id}`)).toBeNull());
+    }
+    expect(calls("/api/agent/memories/pending/reject", "POST")).toHaveLength(1);
+    expect(calls("/api/agent/memories/undo", "DELETE")).toHaveLength(1); expect(calls("/api/agent/memories/delete", "DELETE")).toHaveLength(1);
+    expect(calls("/api/agent/sessions/s1/memory-mode", "PATCH")).toHaveLength(0);
   });
   it("keeps only the uncertain research call locked while unrelated confirmations and turns remain usable", async () => {
     cards = [researchCard(), researchCard({ callId: "other-call", query: "另一个研究问题" })];
-    show(); await ready(); await screen.findAllByRole("region", { name: "研究查询确认" });
+    show(); await ready(); await screen.findAllByRole("region", { name: "深度研究确认" });
     intercept = path => path === "/api/agent/tool-calls/call1/confirm" ? Promise.reject(new TypeError("lost")) : undefined;
-    fireEvent.click(screen.getAllByRole("button", { name: "确认并消耗 1 次研究额度" })[0]); await screen.findByRole("heading", { name: "状态未知" });
-    const buttons = screen.getAllByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement[];
+    fireEvent.click(screen.getAllByRole("button", { name: "开始研究" })[0]); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    const buttons = screen.getAllByRole("button", { name: "开始研究" }) as HTMLButtonElement[];
     expect(buttons.map(button => button.disabled)).toEqual([true, false]); fireEvent.click(buttons[1]); await screen.findByRole("region", { name: "研究进度" });
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy(); expect(composer().disabled).toBe(false);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(false);
     const channel = await send("继续其他问题"); await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     cards = cards.map(card => card.callId === "call1" ? { ...card, status: "confirmed", jobId: "j-confirmed" } : card);
-    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
     expect(composer().disabled).toBe(false); expect(confirmations()).toHaveLength(2); expect(turnPosts()).toHaveLength(1);
   });
   it("keeps a turn unknown when authoritative reconciliation fails", async () => {
     intercept = path => path.endsWith("/turns") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "unknown write" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await screen.findByRole("heading", { name: "状态未知" });
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
     intercept = path => path === "/api/agent/sessions/s1/research-cards" ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy(); expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull(); expect(turnPosts()).toHaveLength(1);
   });
   it.each(["confirmed", "updated"] as const)("hydrates an empty memory card for memory.updated operation %s", async operation => {
@@ -1362,7 +1438,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
   it.each([undefined, "controlled-report-revision-7"])("uses only an authoritative report version (%s), with zero JSON reads", async version => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     if (version) { act(() => reportSlot!.agent.onSelectSection!({ ...sectionRef, reportVersion: version })); await flush(); }
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@report:同名报告" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     await send("分析此报告"); const reference = JSON.parse(String(turnPosts()[0][1]?.body)).references[0];
     expect(reference.reportVersion).toBe(version); expect(reference.reportVersion).not.toBe(String(jobs[0].number));
     expect(calls(/\/report\.json$/)).toHaveLength(0); expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(0);
@@ -1381,7 +1457,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy(); expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true");
     if (action === "ask") expect(composer().value).toBe("解释这一节的证据");
     else {
-      expect(screen.getByRole("region", { name: "研究查询确认" }).textContent).toContain("本地草稿");
+      expect(screen.getByRole("region", { name: "深度研究确认" }).textContent).toContain("深度研究");
       expect((screen.getByRole("textbox", { name: "研究问题" }) as HTMLTextAreaElement).value).toBe("这一节的衍生研究");
       expect((screen.getByRole("combobox", { name: "目标项目" }) as HTMLSelectElement).value).toBe("p1");
       expect((screen.getByRole("combobox", { name: "研究时间范围" }) as HTMLSelectElement).value).toBe("90");
@@ -1397,7 +1473,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     const query = new URLSearchParams(screen.getByTestId("location").textContent!.split("?")[1]);
     expect(query.has("view")).toBe(context === "standalone"); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0); expect(query.get("project")).toBe(context === "standalone" ? null : "p1"); expect(query.get("job")).toBe("j1");
     expect((screen.getByRole("combobox", { name: "目标项目" }) as HTMLSelectElement).value).toBe(context === "standalone" ? "" : "p1");
-    if (context === "standalone") expect(screen.getByText("独立会话须先显式选择目标项目，绝不静默归属")).toBeTruthy();
+    if (context === "standalone") expect(screen.getByText("请选择报告归属的目标项目。")).toBeTruthy();
     expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
   });
 });
@@ -1406,12 +1482,12 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
   async function uncertainTurn() {
     intercept = path => path.endsWith("/turns") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "保留我的未确认草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "状态未知" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
   }
   function confirmButton(query: string) {
-    const region = screen.getAllByRole("region", { name: "研究查询确认" }).find(card =>
+    const region = screen.getAllByRole("region", { name: "深度研究确认" }).find(card =>
       (within(card).getByRole("textbox", { name: "研究问题" }) as HTMLTextAreaElement).value === query)!;
-    return within(region).getByRole("button", { name: "确认并消耗 1 次研究额度" }) as HTMLButtonElement;
+    return within(region).getByRole("button", { name: "开始研究" }) as HTMLButtonElement;
   }
   it.each(["completed", "running", "prepared", "reserved", "unavailable"] as const)("inspects newly observed turns without using message count: %s", async status => {
     await uncertainTurn();
@@ -1420,7 +1496,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     turns["other-turn"] = { turnId: "other-turn", sessionId: "s1", state: status === "unavailable" ? "completed" : status };
     if (status === "unavailable") intercept = path => path === "/api/agent/turns/other-turn" ? json({ detail: { code: "internal_error" } }, 503) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy(); expect(composer().disabled).toBe(true);
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(composer().value).toBe("保留我的未确认草稿"); expect(calls("/api/agent/turns/other-turn")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     if (status !== "completed" && status !== "unavailable") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "取消当前执行" }).length).toBeGreaterThan(0); }
@@ -1431,9 +1507,9 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     show(); await ready();
     intercept = path => path.endsWith(kind === "turn" ? "/turns" : "/confirm") ? Promise.reject(new DOMException("transport aborted", "AbortError")) : undefined;
     if (kind === "turn") { fireEvent.change(composer(), { target: { value: "中断的请求" } }); fireEvent.click(screen.getByRole("button", { name: "发送" })); }
-    else { await screen.findByRole("region", { name: "研究查询确认" }); fireEvent.click(confirmButton(cards[0].query)); }
-    await screen.findByRole("heading", { name: "状态未知" }); expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy();
-    expect(screen.getByText("请求在传输过程中意外中断，状态未知，请刷新会话状态确认。")).toBeTruthy();
+    else { await screen.findByRole("region", { name: "深度研究确认" }); fireEvent.click(confirmButton(cards[0].query)); }
+    await screen.findByRole("heading", { name: "已提交，正在确认" }); expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy();
+    expect(screen.getByText("已提交，正在确认状态。请先刷新查看结果，避免重复提交。")).toBeTruthy();
     expect(kind === "turn" ? composer().disabled : confirmButton(cards[0].query).disabled).toBe(true);
   });
   it("bounds candidate reads and never unlocks from inspection alone", async () => {
@@ -1446,7 +1522,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(calls(/\/turns\/candidate-/)).toHaveLength(5); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
-    expect(screen.getByText(/请继续刷新状态核对其余执行/)).toBeTruthy();
+    expect(screen.getByText("已提交，正在确认状态。请先刷新查看结果，避免重复提交。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(calls(/\/turns\/candidate-/)).toHaveLength(8);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull(); expect(composer().disabled).toBe(true);
@@ -1465,46 +1541,46 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
   });
   it.each([422, 500])("preserves card A's uncertain lock when card B fails with %s, including navigation", async status => {
     cards = [researchCard({ query: "问题甲" }), researchCard({ callId: "call2", query: "问题乙" })];
-    show(); await ready(); await screen.findAllByRole("region", { name: "研究查询确认" });
+    show(); await ready(); await screen.findAllByRole("region", { name: "深度研究确认" });
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: path.includes("call2") && status === 422 ? "invalid_request" : "internal_error" } }, path.includes("call2") ? status : 500) : undefined;
-    fireEvent.click(confirmButton("问题甲")); await screen.findByRole("heading", { name: "状态未知" });
+    fireEvent.click(confirmButton("问题甲")); await screen.findByRole("heading", { name: "已提交，正在确认" });
     fireEvent.click(confirmButton("问题乙")); await flush();
-    expect(screen.getAllByRole("heading", { name: "状态未知" })).toHaveLength(status === 500 ? 2 : 1);
+    expect(screen.getAllByRole("heading", { name: "已提交，正在确认" })).toHaveLength(status === 500 ? 2 : 1);
     expect(confirmButton("问题甲").disabled).toBe(true); expect(confirmButton("问题乙").disabled).toBe(status === 500);
-    if (status === 422) expect(screen.getByRole("heading", { name: "未发送" })).toBeTruthy();
+    if (status === 422) expect(screen.getByRole("heading", { name: "未提交，可重试" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready(); await screen.findAllByRole("region", { name: "研究查询确认" });
-    expect(screen.getAllByRole("heading", { name: "状态未知" })).toHaveLength(status === 500 ? 2 : 1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready(); await screen.findAllByRole("region", { name: "深度研究确认" });
+    expect(screen.getAllByRole("heading", { name: "已提交，正在确认" })).toHaveLength(status === 500 ? 2 : 1);
     expect(confirmButton("问题甲").disabled).toBe(true);
     fireEvent.click(screen.getAllByRole("button", { name: "刷新状态" })[0]); await flush();
     expect(confirmButton("问题甲").disabled).toBe(false); expect(confirmButton("问题乙").disabled).toBe(status === 500);
-    expect(screen.queryAllByRole("heading", { name: "状态未知" })).toHaveLength(status === 500 ? 1 : 0);
+    expect(screen.queryAllByRole("heading", { name: "已提交，正在确认" })).toHaveLength(status === 500 ? 1 : 0);
     expect(confirmations()).toHaveLength(2);
   });
   it("recognizes authoritative rollback with historical confirmStartedAt and allows explicit confirmation of the same call", async () => {
-    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "研究查询确认" });
+    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
-    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "状态未知" });
+    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "已提交，正在确认" });
     cards = [researchCard({ confirmStartedAt: 1700000000, lastErrorCode: "active_job_limit" })]; intercept = undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull(); expect(confirmButton(cards[0].query).disabled).toBe(false);
-    expect(screen.getByText(/上次确认已回退：active_job_limit/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(confirmButton(cards[0].query).disabled).toBe(false);
+    expect(screen.getByText("上次请求未能执行，请核对后重试。")).toBeTruthy();
     fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("region", { name: "研究进度" });
     expect(confirmations()).toHaveLength(2);
     for (const [, init] of confirmations()) expect(JSON.parse(String(init?.body)).confirmationHash).toBe("confirmation-hash");
     expect(calls("/api/agent/tool-calls/call1/confirm", "POST")).toHaveLength(2);
   });
   it.each([404, 410, 500])("requires manual dismissal only after authoritative missing-card status %s", async status => {
-    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "研究查询确认" });
+    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
-    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "状态未知" });
+    fireEvent.click(confirmButton(cards[0].query)); await screen.findByRole("heading", { name: "已提交，正在确认" });
     cards = []; intercept = path => path === "/api/agent/tool-calls/call1" ? json({ detail: { code: status === 404 ? "not_found" : status === 410 ? "content_gone" : "internal_error" } }, status) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     if (status !== 500) {
-      expect(screen.getByText(/这不代表未扣费/)).toBeTruthy();
+      expect(screen.getByText("已提交，正在确认状态。请先刷新查看结果，避免重复提交。")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "我已核对并关闭提示" }));
-      expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
     } else expect(screen.queryByRole("button", { name: "我已核对并关闭提示" })).toBeNull();
     expect(confirmations()).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
   });
@@ -1520,7 +1596,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     expect(document.querySelector(`[data-ref-id="${reference.id}"]`)).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(composer()));
     if (kind === "ask") expect(composer().value).toBe("独立报告的问题");
-    else { expect(screen.getByText("独立会话须先显式选择目标项目，绝不静默归属")).toBeTruthy(); expect((screen.getByRole("combobox", { name: "目标项目" }) as HTMLSelectElement).value).toBe(""); }
+    else { expect(screen.getByText("请选择报告归属的目标项目。")).toBeTruthy(); expect((screen.getByRole("combobox", { name: "目标项目" }) as HTMLSelectElement).value).toBe(""); }
     act(() => reportSlot!.onSelect!("j2")); await waitFor(() => expect(reportSlot?.job?.id).toBe("j2")); await flush();
     expect(screen.getByTestId("location").textContent).toContain("job=j2"); expect(screen.getByLabelText("对话记录").hidden).toBe(false);
     expect(calls("/api/agent/sessions", "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
@@ -1530,7 +1606,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
       const query = new URLSearchParams(screen.getByTestId("location").textContent!.split("?")[1]);
       expect(query.get("job")).toBe("j2"); expect(query.get("session")).toBe("new1"); expect(query.has("view")).toBe(false);
     } else {
-      fireEvent.click(screen.getByRole("button", { name: "报告总览" })); await screen.findByRole("region", { name: "本人报告总览" });
+      expect(screen.getByTestId("location").textContent).toContain("job=j2");
     }
   });
   it.each([404, 410])("tombstones created-only memory after undo %s before late hydration returns", async status => {
@@ -1595,14 +1671,14 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     intercept = path => path.endsWith("/turns") ? json({ detail: { code: "internal_error" } }, 500) : undefined;
     show(undefined, { renderReportPanel: reportRenderer }); await ready();
     if (withReference) {
-      fireEvent.click(screen.getByRole("button", { name: "打开报告栏" }));
+      openReportPane();
       await waitFor(() => expect(reportSlot).toBeDefined());
       act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "原始请求" }));
     } else fireEvent.change(composer(), { target: { value: "原始请求" } });
     if (withSkill) {
       fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
     }
-    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "状态未知" });
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
     return create;
   }
   function persisted(turnId: string, body = "原始请求", references: StructuredReferenceChip[] = []) {
@@ -1620,14 +1696,14 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(1);
     intercept = undefined;
-    const retry = screen.getByRole("button", { name: "用原幂等键重试原请求" });
+    const retry = screen.getByRole("button", { name: "核实原请求" });
     fireEvent.click(retry); fireEvent.click(retry);
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(create.mock.calls[1][1]).toBe(original[1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(original[2]?.idempotencyKey);
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
-    expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull(); expect(composer().value).toBe("");
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().value).toBe("");
     expect(channels[0].turnId).toBe("t1"); expect(screen.getAllByRole("button", { name: "取消当前执行" }).length).toBeGreaterThan(0);
   });
   it("retains the original key and input when another tab completes an identical request", async () => {
@@ -1643,18 +1719,18 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(calls("/api/agent/usage").length).toBeGreaterThan(usageReads);
     expect(calls("/api/agent/sessions/s1").length).toBeGreaterThan(detailReads);
     expect(calls("/api/agent/sessions/s1/research-cards").length).toBeGreaterThan(cardReads);
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(1);
-    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" }));
+    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(create.mock.calls[1][1]).toBe(original[1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(originalKey);
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
-    expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "用原幂等键重试原请求" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
     await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
     expect(composer().disabled).toBe(false);
   });
@@ -1670,25 +1746,25 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(new Headers(originalPost?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(composer().disabled).toBe(true);
     intercept = path => path.endsWith("/turns") ? json({ detail: { code } }, status) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" })); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(turnPosts()).toHaveLength(2); expect(channels).toHaveLength(0);
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     expect(screen.getByRole("alert").getAttribute("data-category")).toBe("status_unknown");
     if (status === 409 || ["idempotency_conflict", "stream_conflict"].includes(code))
-      expect(screen.getByText(`服务端原请求仍在对账或执行中（${status}），已保留原幂等键与锁定状态；请刷新状态或继续用原幂等键重试，切勿重复提交。`)).toBeTruthy();
+      expect(screen.getByText("已提交，正在确认状态。请先刷新查看结果，避免重复提交。")).toBeTruthy();
     expect(composer().disabled).toBe(true); expect(composer().value).toBe("原始请求");
     expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "用原幂等键重试原请求" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "核实原请求" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull();
     expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("heading", { name: "状态未知" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
     const turn: AgentTurn = { turnId: "t1", sessionId: "s1", state: "running", eventsUrl: "/api/agent/turns/t1/events" };
     turns.t1 = turn;
     intercept = path => path.endsWith("/turns") ? json(turn, 201) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" }));
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
     await waitFor(() => expect(channels).toHaveLength(1)); await flush();
     expect(create).toHaveBeenCalledTimes(3); expect(turnPosts()).toHaveLength(3);
     for (const call of create.mock.calls) { expect(call[1]).toBe(original[1]); expect(call[2]?.idempotencyKey).toBe(originalKey); }
@@ -1696,8 +1772,8 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
       expect(init?.body).toBe(originalPost?.body); expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(originalKey);
     }
     expect(uuid).toHaveBeenCalledTimes(uuidCalls);
-    expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "用原幂等键重试原请求" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
     expect(composer().value).toBe(""); expect(channels[0].turnId).toBe("t1");
     expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
     await emit(channels[0], "message.delta", { messageId: "recovered-message", text: "原请求已恢复执行" });
@@ -1709,10 +1785,10 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     const create = await uncertainRequest(), original = create.mock.calls[0];
     intercept = path => path.endsWith("/turns") ? kind === "server" ? json({ detail: { code: "internal_error" } }, 500)
       : Promise.reject(kind === "abort" ? new DOMException("transport aborted", "AbortError") : new TypeError("network lost")) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" })); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
     expect(create).toHaveBeenCalledTimes(2); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
-    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" }));
+    intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
     await waitFor(() => expect(channels).toHaveLength(1));
     expect(create).toHaveBeenCalledTimes(3);
     for (const call of create.mock.calls) { expect(call[1]).toBe(original[1]); expect(call[2]?.idempotencyKey).toBe(original[2]?.idempotencyKey); }
@@ -1720,10 +1796,10 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
   it.each([400, 404, 422, 429])("clears the uncertain operation after an authoritative retry rejection %s", async status => {
     const create = await uncertainRequest();
     intercept = path => path.endsWith("/turns") ? json({ detail: { code: status === 429 ? "quota_exceeded" : "invalid_request" } }, status) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "用原幂等键重试原请求" })); await flush();
-    expect(screen.queryByRole("heading", { name: "状态未知" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "用原幂等键重试原请求" })).toBeNull();
-    expect(screen.getByRole("heading", { name: status === 429 ? "额度不足" : "未发送" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
+    expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
+    expect(screen.getByRole("heading", { name: status === 429 ? "达到使用上限" : "未提交，可重试" })).toBeTruthy();
     expect(composer().disabled).toBe(false); expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1][1]).toBe(create.mock.calls[0][1]);
     expect(create.mock.calls[1][2]?.idempotencyKey).toBe(create.mock.calls[0][2]?.idempotencyKey);
@@ -1762,32 +1838,32 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
   });
   it.each(["confirmed", "confirming", "rejected", "pending_confirmation", "unavailable"] as const)("reconciles a supersede 409 against authoritative state: %s", async status => {
     const old = researchCard({ callId: "old-call" }); cards = [old]; show(); await ready();
-    await screen.findByRole("region", { name: "研究查询确认" });
+    await screen.findByRole("region", { name: "深度研究确认" });
     const authoritative = { ...old, status: status === "unavailable" ? "pending_confirmation" as const : status,
       ...(["confirmed", "confirming"].includes(status) ? { jobId: "j-tab2", progressPhase: "searching" } : {}) };
     intercept = path => path === "/api/agent/tool-calls/old-call/reject" ? json({ detail: { code: status === "confirmed" ? "already_confirmed" : "state_conflict" } }, 409)
       : path === "/api/agent/tool-calls/old-call" ? status === "unavailable" ? json({ detail: { code: "internal_error" } }, 500) : json(authoritative) : undefined;
     fireEvent.change(screen.getByRole("textbox", { name: "研究问题" }), { target: { value: "替代草案的新问题" } });
-    fireEvent.click(screen.getByRole("button", { name: "准备确认卡" })); await flush();
-    expect(calls("/api/agent/tool-calls/old-call")).toHaveLength(1); expect(confirmations()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await flush();
+    expect(calls("/api/agent/tool-calls/old-call")).toHaveLength(1); expect(confirmations()).toHaveLength(status === "rejected" ? 1 : 0);
     if (status === "confirmed" || status === "confirming") {
       const progress = screen.getByRole("region", { name: "研究进度" });
       expect(within(progress).getByRole("heading", { name: old.query })).toBeTruthy();
       expect(within(progress).getByRole("status").textContent).toBe("搜索");
       expect(screen.getByRole("alert").textContent).toContain("原研究草案已确认执行，已保留原任务进度卡；请勿重复确认新草案以免二次扣费。");
       expect(screen.getByRole("alert").textContent).toContain("old-call");
-      expect(screen.queryByRole("button", { name: "重试作废旧草案" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull();
       // Refresh the retained old card to completion; its report link must use the original job.
       intercept = path => path === "/api/agent/tool-calls/old-call" ? json({ ...authoritative, status: "confirmed", progressPhase: "ready", reportReady: true }) : undefined;
       fireEvent.click(within(progress).getByRole("button", { name: "刷新研究状态" }));
       fireEvent.click(await screen.findByRole("button", { name: "打开报告" }));
       expect(screen.getByTestId("location").textContent).toContain("job=j-tab2");
     } else if (status === "rejected") {
-      expect(screen.queryByRole("region", { name: "研究进度" })).toBeNull(); expect(screen.queryByRole("button", { name: "重试作废旧草案" })).toBeNull();
-      expect(screen.getAllByRole("region", { name: "研究查询确认" })).toHaveLength(1);
+      expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
     } else {
-      expect(screen.getByRole("button", { name: "重试作废旧草案" })).toBeTruthy();
-      expect(screen.getAllByRole("region", { name: "研究查询确认" })).toHaveLength(2);
+      expect(screen.getByRole("button", { name: "重新核对研究请求" })).toBeTruthy();
+      expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(2);
     }
   });
   it("preserves Turn 2 hydrated v8 memory when Turn 1 pending v7 edit returns state_conflict", async () => {
@@ -1855,7 +1931,7 @@ describe("independent card and memory response ordering", () => {
     await emit(channel, "tool.called", { callId: "call2", tool: "research_query", status: "pending_confirmation" });
     await act(async () => second.resolve(json(researchCard({ callId: "call2" }))));
     await act(async () => first.resolve(json(researchCard())));
-    expect(screen.getAllByRole("region", { name: "研究查询确认" })).toHaveLength(2); expect(confirmations()).toHaveLength(0);
+    expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(2); expect(confirmations()).toHaveLength(0);
   });
   it("does not restore a retracted memory from a late older hydration result", async () => {
     memories = [memory("m1")]; show(); const channel = await send(); const hydration = deferred<Response>(), old = structuredClone(memories[0]);

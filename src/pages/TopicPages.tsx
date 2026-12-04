@@ -1,4 +1,6 @@
 import { BookOpen } from "lucide-react";
+import PipelineReorderingTopic, { PipelineReorderingTopicCard } from "./PipelineReorderingTopic";
+import { pipelineStats } from "./pipeline-reordering";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import "./topics.css";
 import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
@@ -11,7 +13,9 @@ import type { TopicSurvey } from "./topic-survey";
 import ControlPlaneTopic, { ControlPlaneCard } from "./ControlPlaneTopic";
 import AclGraphTopic, { AclGraphTopicCard } from "./AclGraphTopic";
 import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
+import SloExecutionTopic, { SloExecutionCard } from "./SloExecutionTopic";
 import SpecDecTopic, { SpecDecTopicCard } from "./SpecDecTopic";
+import KvQuantizationTopic, { KvQuantizationTopicCard, kvQuantizationStats } from "./KvQuantizationTopic";
 import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTopicWorkbench";
 import InferenceDiagnosisTopic, { InferenceDiagnosisTopicCard } from "./InferenceDiagnosisTopic";
 
@@ -50,6 +54,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
   const [query] = useSearchParams();
   const view = query.get("view");
 
+  if (topicId === "pipeline-reordering") return <div className="topic-page"><PipelineReorderingTopic /></div>;
   const validIndex = index && [1, 2].includes(index.schemaVersion) && Array.isArray(index.topics);
   if (topicId && error) return <div className="overview-status-card error" role="alert">暂无可用的专题索引。<Link to="/reports">查看日报档案</Link></div>;
   if (topicId && !index) return <div className="overview-status-card" role="status">正在加载专题…</div>;
@@ -65,7 +70,11 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
     );
   }
 
-  const totalTopicPRs = publishedTopics.reduce((sum, t) => sum + (t.id === "aclgraph" ? getAclGraphAnalysisStats().prs : (t.counts?.total ?? 0)), 0);
+  const totalTopicPRs = publishedTopics.reduce((sum, t) => {
+    if (t.id === "aclgraph") return sum + getAclGraphAnalysisStats().prs;
+    if (t.id === "kv-quantization") return sum + kvQuantizationStats.prs;
+    return sum + (t.counts?.total ?? 0);
+  }, pipelineStats.prs);
 
   return (
     <div className="topic-page">
@@ -81,6 +90,10 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <AclGraphTopic />
         ) : topic.id === "speculative-decoding" ? (
           <SpecDecTopic topic={topic} />
+        ) : topic.id === "slo-inference-execution" ? (
+          <SloExecutionTopic topic={topic} />
+        ) : topic.id === "kv-quantization" ? (
+          <KvQuantizationTopic topic={topic} />
         ) : topic.academicPaper && (view !== "report" || !topic.report) ? (
           <TopicAcademicPaper key={topic.academicPaper.version} topic={topic} paper={topic.academicPaper} reportAvailable={index?.schemaVersion === 2 && Boolean(topic.report)} />
         ) : index?.schemaVersion === 2 && topic.report ? (
@@ -100,7 +113,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
             </div>
             <div className="topic-dir-summary">
               <div>
-                <strong>{publishedTopics.length}</strong>
+                <strong>{publishedTopics.length + 1}</strong>
                 <span>核心专题</span>
               </div>
               <div>
@@ -120,6 +133,10 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <AclGraphTopicCard key={row.id} />
               ) : row.id === "speculative-decoding" ? (
                 <SpecDecTopicCard key={row.id} topic={row} />
+              ) : row.id === "slo-inference-execution" ? (
+                <SloExecutionCard key={row.id} topic={row} />
+              ) : row.id === "kv-quantization" ? (
+                <KvQuantizationTopicCard key={row.id} topic={row} />
               ) : row.academicPaper ? (
                 <AcademicPaperCard key={row.id} topic={row} paper={row.academicPaper} />
               ) : row.report && index?.schemaVersion === 2 ? (
@@ -128,6 +145,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <EngineeringTopicCard key={row.id} topic={row} />
               ),
             )}
+            <PipelineReorderingTopicCard />
           </ul>
           {error && <p className="overview-status-card error" role="alert">专题索引暂不可用。</p>}
           {!error && !index && <p className="overview-status-card" role="status">正在加载专题…</p>}
