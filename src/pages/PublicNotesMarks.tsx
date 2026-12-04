@@ -134,7 +134,7 @@ export default function PublicNotesMarks({ source, blocks, onOpenNote }: PublicN
   return <div className="public-notes-marks" ref={layer} data-selection-ignore="true">
     {marks.map(mark => <Fragment key={mark.id}>
       {mark.rects.map((rect, index) => <span key={`${mark.id}-${index}`} className="public-notes-highlight" aria-hidden="true"
-        style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: rgba(mark.color, 0.18) }} />)}
+        style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: rgba(mark.color, 0.22) }} />)}
       <button type="button" className="public-notes-mark" title={`打开笔记：${mark.label}`} aria-label={`打开笔记：${mark.label}`}
         style={{ top: mark.badge.top, left: mark.badge.left, backgroundColor: mark.color }}
         onClick={() => open(mark)}>✎</button>

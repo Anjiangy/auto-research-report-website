@@ -81,6 +81,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   const [items, setItems] = useState<PrivateNoteItem[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -129,6 +130,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       if (!controller.signal.aborted) {
         setItems(result.items);
         setTruncated(result.truncated);
+        setLoadedOnce(true);
       }
     } catch (caught) {
       if (!isAgentAbortError(caught) && !controller.signal.aborted) setError(explainNotesError(caught));
@@ -278,16 +280,17 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   useEffect(() => {
     if (!requestedNoteId) return;
     setOpen(true);
+    // The list only loads when the drawer is open, so wait for the first settled load
+    // instead of consuming the request against an empty list.
+    if (!loadedOnce) return;
     const match = items
       .map((item) => publicNoteView(item))
       .find((view): view is PublicNoteView => view !== null && view.externalNoteId === requestedNoteId);
     if (match) {
       startEdit(match);
-      onRequestedNoteHandled?.();
-    } else if (!loading) {
-      onRequestedNoteHandled?.();
     }
-  }, [requestedNoteId, items, loading, startEdit, onRequestedNoteHandled]);
+    onRequestedNoteHandled?.();
+  }, [requestedNoteId, items, loadedOnce, startEdit, onRequestedNoteHandled]);
 
   const save = useCallback(async (draft: NoteEditorDraft) => {    const client = apiRef.current;
     if (!client || !editor) return;
