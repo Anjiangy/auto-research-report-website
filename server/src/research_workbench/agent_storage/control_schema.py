@@ -19,7 +19,7 @@ import struct
 import threading
 import weakref
 from collections.abc import Callable, Mapping
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -1175,6 +1175,7 @@ SAFE_ERROR_CODES = frozenset(
         "authz_stale",
         "source_deleted",
         "source_archived",
+        "site_budget_exhausted",
         "quota_exceeded",
     }
 )
@@ -1441,6 +1442,14 @@ class ControlPlaneStore:
                     raise IdempotencyConflictError()
                 return dict(old)
             day = utc_day_for_timestamp(now)
+            wallet = getattr(self, "site_budget", None)
+            if wallet is not None:
+                from ..site_budget import SiteBudgetError
+
+                try:
+                    wallet.ensure_available(db)
+                except SiteBudgetError as exc:
+                    raise ControlStoreError(exc.code, 429) from None
             usage = self._usage(db, owner_user_id, day)
             active = db.execute(
                 "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running')",
@@ -1506,8 +1515,8 @@ class ControlPlaneStore:
                 ).fetchone()
             )
 
-    def mark_turn_running(self, turn_id):
-        with self.transaction() as db:
+    def mark_turn_running(self, turn_id, *, db=None):
+        with self.transaction() if db is None else nullcontext(db) as db:
             row = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()
@@ -1534,6 +1543,7 @@ class ControlPlaneStore:
         cached_tokens=0,
         cost_nusd=0,
         price_version: str | None = None,
+        db=None,
     ):
         for value in (input_tokens, output_tokens, cached_tokens, cost_nusd):
             _integer(value)
@@ -1541,7 +1551,7 @@ class ControlPlaneStore:
             raise ValueError("invalid call state")
         if state != "completed" and any((input_tokens, output_tokens, cached_tokens, cost_nusd)):
             raise ValueError("only completed calls carry definitive usage")
-        with self.transaction() as db:
+        with self.transaction() if db is None else nullcontext(db) as db:
             turn = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()

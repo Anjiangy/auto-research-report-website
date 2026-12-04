@@ -719,10 +719,12 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
   it.each([
     ["not_sent", "未提交，可重试", 400, "validation_failed", "重新发送"], ["status_unknown", "已提交，正在确认", 0, "network_error", null],
     ["execution_failed", "失败", 500, "tool_failed", null], ["quota_exceeded", "达到使用上限", 429, "quota_exceeded", null],
+    ["quota_exceeded", "达到使用上限", 429, "site_budget_exhausted", null],
   ] as const)("distinguishes %s and offers only safe actions", (category, title, status, code, action) => {
     const resend = vi.fn(), refresh = vi.fn();
     render(<AgentFailureCard failure={agentFailure(new AgentApiError("可读错误", code, status, { write: true }))} onResend={resend} onRefresh={refresh} />);
     expect(screen.getByRole("heading", { name: title })).toBeTruthy(); expect(screen.getByRole("alert").getAttribute("data-category")).toBe(category);
+    if (code === "site_budget_exhausted") expect(screen.getByText("全站试用额度暂不可用，请稍后重试或联系管理员")).toBeTruthy();
     if (action) { fireEvent.click(screen.getByRole("button", { name: action })); expect(resend).toHaveBeenCalledTimes(1); }
     else { expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull(); expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull(); }
     fireEvent.click(screen.getByRole("button", { name: category === "status_unknown" ? "刷新状态" : "刷新查看状态" })); expect(refresh).toHaveBeenCalledTimes(1);

@@ -12,6 +12,7 @@ import math
 import random
 import sqlite3
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep, time
 from uuid import uuid4
@@ -409,23 +410,41 @@ class AgentLedgerManager:
         model_id="jev-1.14",
         canonical_id="typesafe/jev-1.14.0",
         price_version=None,
+        site_tokens=0,
+        site_cost_nusd=0,
     ):
         identity = self.call_identity(turn_id, call_index)
-        with _LEDGER_LOCK:
-            turn = self.turn(turn_id)
+        with _LEDGER_LOCK, self.control_store.transaction() as db:
+            turn = db.execute(
+                "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
+            ).fetchone()
+            if turn is None:
+                raise fail("not_found")
             version = price_version if price_version is not None else turn["price_version"]
             if not isinstance(version, str) or not version.strip():
                 raise fail("invalid_request")
-            existing = self.get_call(identity)
+            existing = db.execute(
+                "SELECT * FROM wb_agent_calls WHERE call_id=?", (identity,)
+            ).fetchone()
             if existing:
                 if tuple(
                     existing[k] for k in ("provider", "model_id", "canonical_id", "price_version")
                 ) != (provider, model_id, canonical_id, version):
                     raise fail("idempotency_conflict")
-                return existing | {"created": False}
+                return dict(existing) | {"created": False}
             # Claim execution BEFORE a call intent. This closes the race against
             # the primitive's release operation, which only checks sent calls.
-            self.control_call(self.control_store.mark_turn_running, turn_id)
+            self.control_call(self.control_store.mark_turn_running, turn_id, db=db)
+            wallet = getattr(self.control_store, "site_budget", None)
+            if wallet is not None:
+                from ..site_budget import SiteBudgetError
+
+                try:
+                    wallet.reserve(
+                        identity, tokens=site_tokens, cost_nusd=site_cost_nusd, track="agent", db=db
+                    )
+                except SiteBudgetError as exc:
+                    raise fail(exc.code) from None
             row = self.control_call(
                 self.control_store.record_agent_call,
                 turn_id,
@@ -436,12 +455,13 @@ class AgentLedgerManager:
                 usage_identity=identity,
                 state="prepared",
                 price_version=version,
+                db=db,
             )
             return row | {"created": True}
 
     def _transition(self, call_id, state, **usage):
-        with _LEDGER_LOCK:
-            old = self.get_call(call_id)
+        with _LEDGER_LOCK, self.control_store.transaction() as db:
+            old = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
             if old is None:
                 raise fail("not_found")
             if state == "not_started" and old["state"] not in {"prepared", "not_started"}:
@@ -451,8 +471,15 @@ class AgentLedgerManager:
             for value in usage.values():
                 integer(value)
             if state == "completed":
-                return self.control_call(self._complete_atomic, call_id, usage)
-            return self.control_call(
+                result = self.control_call(self._complete_atomic, call_id, usage, db=db)
+                self._settle_site(
+                    call_id,
+                    usage["input_tokens"] + usage["output_tokens"],
+                    usage["cost_nusd"],
+                    db=db,
+                )
+                return result
+            result = self.control_call(
                 self.control_store.record_agent_call,
                 old["turn_id"],
                 **{
@@ -467,14 +494,22 @@ class AgentLedgerManager:
                     )
                 },
                 state=state,
+                db=db,
                 **usage,
             )
+            wallet = getattr(self.control_store, "site_budget", None)
+            if wallet is not None:
+                if state == "sent_unknown":
+                    wallet.sent(call_id, track="agent", db=db)
+                elif state == "not_started":
+                    self._settle_site(call_id, 0, 0, not_sent=True, db=db)
+            return result
 
-    def _complete_atomic(self, call_id, usage):
+    def _complete_atomic(self, call_id, usage, *, db=None):
         # SQLite's input_tokens+output_tokens silently becomes REAL on overflow;
         # SUM may then overflow or lose precision. Bound all day totals using
         # Python integers before committing any definitive usage.
-        with self.control_store.transaction() as db:
+        with self.control_store.transaction() if db is None else nullcontext(db) as db:
             old = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
             if old["state"] == "completed":
                 if any(old[key] != value for key, value in usage.items()):
@@ -534,6 +569,13 @@ class AgentLedgerManager:
     def mark_call_not_started(self, call_id):
         return self._transition(call_id, "not_started")
 
+    def _settle_site(self, call_id, tokens, cost_nusd, *, not_sent=False, db=None):
+        wallet = getattr(self.control_store, "site_budget", None)
+        if wallet is not None:
+            wallet.settle(
+                call_id, tokens=tokens, cost_nusd=cost_nusd, not_sent=not_sent, track="agent", db=db
+            )
+
     def mark_call_provably_unsent(self, call_id):
         """Only a trusted transport's explicit not_sent result permits this."""
 
@@ -550,6 +592,7 @@ class AgentLedgerManager:
                     "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
                     (self.clock(), call_id),
                 )
+                self._settle_site(call_id, 0, 0, not_sent=True, db=db)
 
         with _LEDGER_LOCK:
             self.control_call(mark)
@@ -576,7 +619,7 @@ class AgentLedgerManager:
             raise fail("not_found")
         if price_version is not None and price_version != old["price_version"]:
             raise fail("idempotency_conflict")
-        return self._transition(
+        result = self._transition(
             call_id,
             "completed",
             input_tokens=input_tokens,
@@ -584,6 +627,8 @@ class AgentLedgerManager:
             cached_tokens=cached_tokens,
             cost_nusd=cost_nusd,
         )
+
+        return result
 
     def extend_turn_reservation(self, turn_id, *, additional_tokens=0, additional_cost_nusd=0):
         integer(additional_tokens)

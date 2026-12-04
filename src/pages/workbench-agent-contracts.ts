@@ -5,7 +5,7 @@ export type AgentRole = MemberRole;
 export type AgentFailureCategory = "not_sent" | "status_unknown" | "execution_failed" | "quota_exceeded";
 
 export function classifyAgentFailure(status: number, code: string, options: { dispatched?: boolean; write?: boolean } = {}): AgentFailureCategory {
-  if (["quota_exceeded", "daily_limit", "daily_limit_exceeded", "daily_limit_reached", "active_job_limit", "active_limit", "active_limit_reached"].includes(code)) return "quota_exceeded";
+  if (["site_budget_exhausted", "quota_exceeded", "daily_limit", "daily_limit_exceeded", "daily_limit_reached", "active_job_limit", "active_limit", "active_limit_reached"].includes(code)) return "quota_exceeded";
   if (code === "stream_resume_unavailable") return "status_unknown";
   if (options.dispatched === false) return "not_sent";
   if (["tool_failed", "provider_unavailable", "execution_failed"].includes(code)) return "execution_failed";

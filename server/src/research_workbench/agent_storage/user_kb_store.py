@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 
 from ..runtime import open_private_directory
 from .control_schema import _ControlPathGuard, _proc_fd_available
+from .history_refs import history_message
 from .note_sync import (
     EXPIRY_MIGRATION,
     EXPORT_READ_INDEXES,
@@ -1005,6 +1006,11 @@ class UserKBStore:
             raise SourceDeletedError("source permanently deleted")
         if source is not None and source["state"] in {"deleted", "blocked"}:
             raise SourceDeletedError("source unavailable")
+        if source_key.startswith("history:") or source_type == "history":
+            try:
+                history_message(db, source_key, session_check=UserKBStore._session)
+            except (ValueError, TypeError, KeyError):
+                raise SourceDeletedError("history identity unavailable") from None
         memory_id = source_id if source_type == "memory" else None
         if (
             memory_id is not None

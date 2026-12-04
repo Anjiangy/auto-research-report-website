@@ -48,6 +48,7 @@ from ..retrieval.tree_builder import (
 )
 from ..retrieval.tree_cache import KBTreeCache, TreeCacheCapacityError, estimate_tree_entry_bytes
 from .answer_llm import deterministic_answer
+from .conversation_history import message_sources
 from .ledger import AgentLedgerManager, integer
 from .reference_contract import ReferenceResolver, clean_string
 from .session_service import SessionService, closing_cold_records, session_payload
@@ -284,6 +285,8 @@ class MeteredSystemOneClient:
             call = service.ledger.prepare_call(
                 state.turn_id,
                 state.call_index,
+                site_tokens=token_bound,
+                site_cost_nusd=cost_bound,
                 model_id=spec.model_id,
                 canonical_id=spec.canonical_id,
                 price_version=turn["price_version"],
@@ -2168,7 +2171,6 @@ class AgentRuntimeService:
                             },
                         )
                         self._memories(state, proposals)
-                        self._index_session(state)
                         self.journal.update_metadata(
                             state.owner_user_id,
                             state.turn_id,
@@ -2183,6 +2185,7 @@ class AgentRuntimeService:
                                 "UPDATE agent_turns SET state='completed',completed_at=? WHERE turn_id=?",
                                 (self.clock(), state.turn_id),
                             )
+                        self._index_session(state)
                 state.terminal, state.allow_new_side_effects = True, False
                 self.finalize_completed_turn(state.owner_user_id, state.turn_id)
                 state.changed.set()
@@ -2232,6 +2235,7 @@ class AgentRuntimeService:
             owner, kb = state.owner_user_id, self.kb_store
             with kb.transaction(owner) as db:
                 refs, _ = self.verify_sources(state, state.source_ids, db=db)
+                self.journal.materialize_history_sources(owner, db, refs)
                 # Derivative memories require FK-addressable identity provenance for
                 # their existing confirmation API. Materialize only verified identities,
                 # atomically with the derivative, never placeholders for missing rows.
@@ -2308,48 +2312,84 @@ class AgentRuntimeService:
                 "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
                 (state.session_id,),
             ).fetchall()
-            refs = {source for row in rows for source in json.loads(row["source_refs_json"])}
-            retained = set()
+            visible, refs, retained = [], set(), set()
             for row in rows:
-                retained.update(
-                    self.journal.metadata(db, row["turn_id"])
-                    .get("retainedMessages", {})
-                    .get(row["message_id"], [])
-                )
+                turn = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (row["turn_id"],)
+                ).fetchone()
+                if (
+                    not row["body"]
+                    or turn is None
+                    or row["role"] not in {"user", "assistant"}
+                    or (row["role"] == "assistant" and turn[0] != "completed")
+                ):
+                    continue
+                try:
+                    sources, kept = message_sources(self, owner, state.session_id, db, row)
+                except AgentRuntimeError:
+                    continue
+                visible.append(row)
+                refs.update(sources)
+                refs.add(self.journal.history_ref(db, row))
+                retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained)
             if retained or any(
-                not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
+                not ref.startswith("history:")
+                and not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
                 for ref in refs
             ):
                 # Keep the authoritative messages; do not turn retained summaries or
                 # identity-only evidence into ungraded derived excerpt nodes.
                 return
+            key = f"session:{state.session_id}"
+            if (
+                len(visible) != len(rows)
+                and db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
+            ):
+                try:
+                    # An existing derived source retains its old provenance. Do not
+                    # overwrite or resurrect it after that lineage becomes unreadable.
+                    self.verify_sources(state, (key,), db=db)
+                except AgentRuntimeError:
+                    return
             session = self.live_session(owner, state.session_id)
             tree = build_session_tree(
                 dict(
                     session_id=state.session_id,
-                    title=session["title"],
+                    title=session["title"] if len(visible) == len(rows) else "",
                     messages=[
                         dict(body=row["body"], source_ids=json.loads(row["source_refs_json"]))
-                        for row in rows
+                        for row in visible
                     ],
                 ),
                 study_id=session["study_id"],
             )
-            key = f"session:{state.session_id}"
             old = db.execute(
                 "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
             ).fetchone()
-            version = int(old[0]) + 1 if old else 1
+            version = "history-" + str(int(old[0].removeprefix("history-")) + 1 if old else 1)
+            self.journal.materialize_history_sources(owner, db, refs)
             self.kb_store.upsert_kb_source(
                 owner,
                 state.session_id,
                 source_key=key,
                 source_type="session",
                 source_version=version,
+                expected_source_version=old[0] if old else None,
                 study_id=session["study_id"],
                 source_refs=refs,
                 now=self.clock(),
+            )
+            db.execute(
+                "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,output_json,created_at) "
+                "VALUES(?,?,'_history_index',?,?) ON CONFLICT(call_id) DO UPDATE SET "
+                "turn_id=excluded.turn_id,output_json=excluded.output_json",
+                (
+                    f"{state.session_id}:history-index",
+                    state.turn_id,
+                    json_line(dict(version=version, sources=sorted(refs))),
+                    self.clock(),
+                ),
             )
             old_nodes = [
                 row[0]
@@ -2447,6 +2487,7 @@ class AgentRuntimeService:
                 "tool_failed",
                 "internal_error",
                 "authz_stale",
+                "site_budget_exhausted",
                 "quota_exceeded",
             }
             else "internal_error"
@@ -2554,18 +2595,7 @@ class AgentRuntimeService:
         for message in messages:
             try:
                 with self.kb_store.connection(owner) as db:
-                    retained = (
-                        self.journal.metadata(db, message["turn_id"])
-                        .get("retainedMessages", {})
-                        .get(message["message_id"], [])
-                    )
-                    self.journal.verify_sources(
-                        owner,
-                        json.loads(message["source_refs_json"]),
-                        retained_source_ids=retained,
-                        session_id=session_id,
-                        db=db,
-                    )
+                    message_sources(self, owner, session_id, db, message)
             except AgentRuntimeError:
                 message.update(body="", source_refs_json="[]", source_redacted=True)
         normalized = [

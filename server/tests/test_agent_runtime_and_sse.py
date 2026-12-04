@@ -3469,7 +3469,14 @@ def test_two_instances_reconnect_at_14_seconds_tails_one_execution(env):
         )
         a = service_a.state(OWNER, row["turn_id"])
         first = await service_a.streams.connect(a, auth_session_hash=fingerprint(env.tokens[OWNER]))
-        first_frame = frames(await anext(first))[0]
+
+        async def first_event():
+            # SSE comments may precede turn.started when setup outlasts a heartbeat.
+            while not (events := frames(await anext(first))):
+                pass
+            return events[0]
+
+        first_frame = await asyncio.wait_for(first_event(), 3)
         await asyncio.wait_for(model_a.entered.wait(), 2)
         await first.aclose()
         env.clock.now += 14
