@@ -137,11 +137,22 @@ it("shows the owner's server counts across pages and sends the lifecycle filter"
     expect(url.pathname).toBe("/api/feedback/v1/items");
     requested.push(url);
     const withdrawn = url.searchParams.get("state") === "withdrawn";
-    return Response.json({total: withdrawn ? 2 : 30, countsByState: {active: withdrawn ? 0 : 28, withdrawn: 2}, items: []});
+    const total = withdrawn ? 2 : 30;
+    const offset = Number(url.searchParams.get("offset"));
+    const items = Array.from({length: Math.min(25, total - offset)}, (_, index) => ({
+      id: String(index + offset), revision: 1, rating: "helpful", reason: null, assessment: "pending",
+      updated: "2026-12-04", source: selection.target.dailyReportId,
+      state: withdrawn || index + offset >= 28 ? "withdrawn" : "active",
+    }));
+    return Response.json({total, countsByState: {active: withdrawn ? 0 : 28, withdrawn: 2}, items});
   });
   render(<MemoryRouter initialEntries={["/feedback"]}><ContentFeedback /></MemoryRouter>);
   await screen.findByText("有效 28 条 · 已撤回 2 条");
+  fireEvent.click(screen.getByRole("button", {name: "下一页"}));
+  await screen.findByRole("button", {name: "上一页"});
+  expect(screen.getByText("有效 28 条 · 已撤回 2 条")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("提交状态"), {target: {value: "withdrawn"}});
   await screen.findByText("有效 0 条 · 已撤回 2 条");
-  expect(requested.map(url => url.searchParams.get("state"))).toEqual([null, "withdrawn"]);
+  expect(requested.map(url => [url.searchParams.get("state"), url.searchParams.get("offset")]))
+    .toEqual([[null, "0"], [null, "25"], ["withdrawn", "0"]]);
 });
