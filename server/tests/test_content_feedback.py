@@ -52,6 +52,9 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
         return api.request("POST", route, json=body | changes, headers=headers)
 
     assert api.client.get(route).status_code == 401
+    guest = api.client.post(route, json=body, headers={"Origin": harness.ORIGIN, **headers})
+    assert guest.status_code == 401
+    assert store.browse(owner=harness.OWNER)["total"] == 0
     api.role("viewer", harness.OTHER)
     api.login(harness.OTHER)
     assert (
@@ -85,6 +88,14 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
     assert submit().json() == created.json()
     assert submit(note="其他内容").status_code == 409
     assert api.request("GET", detail, owner=harness.OTHER).status_code == 404
+    empty = {"items": [], "total": 0, "countsByState": {"active": 0, "withdrawn": 0}}
+    assert (
+        api.request("GET", route + "?owner=" + harness.OWNER, owner=harness.OTHER).json() == empty
+    )
+    assert api.request("GET", route + "?state=unknown").status_code == 422
+    assert api.request("GET", route + "?state=withdrawn").json() == empty
+    off_page = api.request("GET", route + "?limit=1&offset=1").json()
+    assert off_page == {**empty, "total": 1, "countsByState": {"active": 1, "withdrawn": 0}}
     assert api.request("GET", BASE + "/review/items", owner=harness.ADMIN).status_code == 403
     assert api.request("GET", BASE + "/review/stats").json()["total"] == 1
     assert api.request("GET", BASE + "/review/stats?through=2000-01-01").json()["total"] == 0
@@ -150,9 +161,14 @@ def test_session_scope_and_feedback_lifecycle(worlds, sealed, tmp_path, monkeypa
         api.request("POST", detail + "/withdraw", json={"expectedRevision": 2}).status_code == 200
     )
     assert api.request("GET", BASE + "/review/stats").json()["total"] == 0
+    withdrawn = api.request("GET", route + "?state=withdrawn").json()
+    assert withdrawn["countsByState"] == {"active": 0, "withdrawn": 1}
+    assert withdrawn["total"] == 1 and withdrawn["items"][0]["id"] == fid
+    assert api.request("GET", route + "?state=active").json() == empty
     assert not store.is_current(fid, 2)
     assert api.request("GET", detail).json()["state"] == "withdrawn"
     assert api.request("DELETE", detail + "?expectedRevision=3").status_code == 204
+    assert api.request("GET", route).json() == empty
     assert submit().status_code == 410
     assert api.request("GET", receipt, headers=headers).status_code == 410
     assert api.request("GET", detail).status_code == 404
@@ -312,7 +328,8 @@ def test_migrate_verified_v1_only_once(tmp_path):
 
 
 @pytest.mark.parametrize("operation", ["create", "withdraw"])
-def test_review_snapshot_during_write(tmp_path, sealed, monkeypatch, operation):
+@pytest.mark.parametrize("reviewer", [False, True], ids=["owner", "reviewer"])
+def test_list_snapshot_during_write(tmp_path, sealed, monkeypatch, operation, reviewer):
     resolver, target, _, _ = sealed
     store = FeedbackStore(tmp_path)
 
@@ -339,7 +356,7 @@ def test_review_snapshot_during_write(tmp_path, sealed, monkeypatch, operation):
         with transaction() as db:
 
             def trace(sql):
-                if "GROUP BY" in sql and not inside_snapshot.is_set():
+                if "SELECT f.id,f.revision" in sql and not inside_snapshot.is_set():
                     inside_snapshot.set()
                     writer_staged.wait(5)
 
@@ -358,16 +375,30 @@ def test_review_snapshot_during_write(tmp_path, sealed, monkeypatch, operation):
 
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(write)
-        page = reader.browse(reviewer=True, filters={"rating": "helpful"}, include_groups=True)
+        scope = {"reviewer": True, "include_groups": True} if reviewer else {"owner": "owner"}
+        page = reader.browse(**scope, filters={"rating": "helpful"})
         assert writer_staged.is_set()
         future.result(timeout=10)
     assert page["total"] == len(page["items"]) == 2
-    assert all(sum(group["count"] for group in groups) == 2 for groups in page["groups"].values())
+    assert {r["state"] for r in page["items"]} == {"active"}
     assert {r["rating"] for r in page["items"]} == {"helpful"}
-    current = store.browse(reviewer=True, include_groups=True, limit=1, offset=1)
-    assert current["total"] == (3 if operation == "create" else 1)
-    assert len(current["items"]) == (1 if operation == "create" else 0)
-    assert current["groups"]["rating"] == [{"value": "helpful", "count": current["total"]}]
+    current = store.browse(**scope, limit=1, offset=1)
+    if reviewer:
+        assert all(
+            sum(group["count"] for group in groups) == 2 for groups in page["groups"].values()
+        )
+        assert current["total"] == (3 if operation == "create" else 1)
+        assert len(current["items"]) == (1 if operation == "create" else 0)
+        assert current["groups"]["rating"] == [{"value": "helpful", "count": current["total"]}]
+    else:
+        assert page["countsByState"] == {"active": 2, "withdrawn": 0}
+        assert current["countsByState"] == (
+            {"active": 3, "withdrawn": 0}
+            if operation == "create"
+            else {"active": 1, "withdrawn": 1}
+        )
+        assert current["total"] == sum(current["countsByState"].values())
+        assert len(current["items"]) == 1
 
 
 def test_delete_failure_rolls_back_both_databases(tmp_path, sealed):

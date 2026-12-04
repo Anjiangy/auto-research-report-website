@@ -135,8 +135,13 @@ def build_feedback_router(store, resolver, reviewer_ids):
         return guarded(store.receipt, member.user_id, idempotency_key)
 
     @router.get("/items")
-    def mine(member=Depends(require_member), selected=Depends(filters), pagination=Depends(page)):
-        return store.browse(owner=member.user_id, filters=selected, **pagination)
+    def mine(
+        state: Literal["active", "withdrawn"] | None = None,
+        member=Depends(require_member),
+        selected=Depends(filters),
+        pagination=Depends(page),
+    ):
+        return store.browse(owner=member.user_id, state=state, filters=selected, **pagination)
 
     @router.get("/items/{fid}")
     def detail(fid: str, member=Depends(require_member)):

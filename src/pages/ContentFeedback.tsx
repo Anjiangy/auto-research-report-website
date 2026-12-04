@@ -51,6 +51,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
   const [query, setQuery] = useSearchParams(), id = query.get("id"), review = query.get("view") === "review";
   const [allowed, setAllowed] = useState(false), [refresh, setRefresh] = useState(0);
   const [rating, setRating] = useState(""), [offset, setOffset] = useState(0);
+  const [ownerState, setOwnerState] = useState("");
   const [criteria, setCriteria] = useState({ source: "", reason: "", status: "", since: "", through: "" });
   const [page, setPage] = useState<FeedbackPage | ReviewPage>(), [detail, setDetail] = useState<FeedbackDetail | ReviewDetail>();
   const [error, setError] = useState(""), [confirm, setConfirm] = useState(""), [busy, setBusy] = useState(false);
@@ -66,6 +67,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
     setDetail(undefined); setPage(undefined); setError(""); setConfirm("");
     const args = new URLSearchParams({limit: "25", offset: String(offset)});
     if (rating) args.set("rating", rating);
+    if (!review && ownerState) args.set("state", ownerState);
     for (const [key, value] of Object.entries(criteria)) if (value) args.set(key, value);
     async function read() {
       if (id) {
@@ -83,7 +85,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
     }
     read().catch(e => { if (!signal.aborted) setError(failure(e)); });
     return () => controller.abort();
-  }, [api, id, route, offset, rating, criteria, review, refresh]);
+  }, [api, id, route, offset, rating, ownerState, criteria, review, refresh]);
   function navigate(reviewMode: boolean, nextId?: string) {
     const params = new URLSearchParams();
     if (reviewMode) params.set("view", "review");
@@ -110,6 +112,9 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
     {error && <p role="alert">{error}</p>}
     {!id && <div className="feedback-filters"><label>评价筛选<select value={rating} onChange={e => {setRating(e.target.value); setOffset(0);}}>
       <option value="">全部</option><option value="helpful">有帮助</option><option value="problem">存在问题</option></select></label>
+    {!review && <label>提交状态<select value={ownerState} onChange={e => {setOwnerState(e.target.value); setOffset(0);}}>
+      <option value="">全部</option><option value="active">有效</option><option value="withdrawn">已撤回</option>
+    </select></label>}
     <details><summary>更多筛选</summary><form className="feedback-form" onSubmit={e => {
       e.preventDefault(); const values = new FormData(e.currentTarget);
       setCriteria({source: String(values.get("source") || "").trim(), reason: String(values.get("reason") || ""),
@@ -125,6 +130,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       <button>应用筛选</button></form></details></div>}
     {!id && review && page && "groups" in page && <ReviewSummary page={page} />}
     {!id && page && <section className="feedback-card"><header><h2>{review ? "审核队列" : "提交记录"}</h2><span>{page.total} 条记录</span></header>
+      {!review && "countsByState" in page && <p>有效 {page.countsByState.active} 条 · 已撤回 {page.countsByState.withdrawn} 条</p>}
       {page.total === 0 && <p>当前条件下暂无反馈。</p>}
       <ul className="feedback-rows">{page.items.map(row => <li key={row.id}>
         <button className="feedback-row" onClick={() => navigate(review, row.id)}>

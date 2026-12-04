@@ -124,3 +124,24 @@ it("renders filtered reviewer counts and rows from one response", async () => {
   expect(screen.getByText("当前条件下暂无反馈。")).toBeTruthy();
   expect(fetcher.mock.calls.filter(([path]) => path.includes("/review/"))).toHaveLength(2);
 });
+
+it("shows the owner's server counts across pages and sends the lifecycle filter", async () => {
+  const api = new WorkbenchApi();
+  vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
+    api, session: {member: {user_id: "reader", role: "researcher"}, csrf_token: "csrf"},
+  } as sessionModule.WorkbenchSessionState);
+  const requested: URL[] = [];
+  vi.stubGlobal("fetch", async (path: string) => {
+    const url = new URL(path, "http://localhost");
+    if (url.pathname.endsWith("/access")) return Response.json({canReview: false});
+    expect(url.pathname).toBe("/api/feedback/v1/items");
+    requested.push(url);
+    const withdrawn = url.searchParams.get("state") === "withdrawn";
+    return Response.json({total: withdrawn ? 2 : 30, countsByState: {active: withdrawn ? 0 : 28, withdrawn: 2}, items: []});
+  });
+  render(<MemoryRouter initialEntries={["/feedback"]}><ContentFeedback /></MemoryRouter>);
+  await screen.findByText("有效 28 条 · 已撤回 2 条");
+  fireEvent.change(screen.getByLabelText("提交状态"), {target: {value: "withdrawn"}});
+  await screen.findByText("有效 0 条 · 已撤回 2 条");
+  expect(requested.map(url => url.searchParams.get("state"))).toEqual([null, "withdrawn"]);
+});

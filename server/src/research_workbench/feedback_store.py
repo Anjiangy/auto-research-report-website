@@ -292,6 +292,7 @@ class FeedbackStore:
         *,
         owner=None,
         reviewer=False,
+        state=None,
         filters=None,
         limit=25,
         offset=0,
@@ -306,6 +307,9 @@ class FeedbackStore:
         if owner is not None:
             clauses.append("f.owner=?")
             args.append(owner)
+            if state is not None:
+                clauses.append("f.state=?")
+                args.append(state)
         columns = {
             "source": "f.source",
             "rating": "v.rating",
@@ -326,8 +330,14 @@ class FeedbackStore:
                    LEFT JOIN decisions d ON d.rowid=(SELECT MAX(d2.rowid) FROM decisions d2
                    WHERE d2.id=f.id AND d2.revision=f.revision) WHERE """ + " AND ".join(clauses)
         with self.transaction() as db:
-            total = db.execute("SELECT COUNT(*)" + base, args).fetchone()[0]
-            result = {"total": total}
+            if owner is not None:
+                counts = {"active": 0, "withdrawn": 0}
+                counts.update(
+                    db.execute("SELECT f.state, COUNT(*)" + base + " GROUP BY f.state", args)
+                )
+                result = {"total": sum(counts.values()), "countsByState": counts}
+            else:
+                result = {"total": db.execute("SELECT COUNT(*)" + base, args).fetchone()[0]}
             if stats or include_groups:
                 groups = {
                     key: [

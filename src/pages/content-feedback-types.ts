@@ -10,9 +10,10 @@ type FeedbackRecord = {
 };
 
 export type FeedbackRow = FeedbackRecord & Pick<Evaluation, "rating" | "reason"> & { source: string };
-export type FeedbackPage = { total: number; items: FeedbackRow[] };
+type FeedbackList = { total: number; items: FeedbackRow[] };
+export type FeedbackPage = FeedbackList & { countsByState: Record<FeedbackRecord["state"], number> };
 export type ReviewGroups = Record<"source" | "rating" | "reason" | "status", { value: string | null; count: number }[]>;
-export type ReviewPage = FeedbackPage & { groups: ReviewGroups };
+export type ReviewPage = FeedbackList & { groups: ReviewGroups };
 
 export type FeedbackDetail = FeedbackRecord & Evaluation & {
   created: string;
