@@ -152,3 +152,4 @@
 @media (max-width: 720px) {
   .public-selection-mini { right: 12px; top: auto !important; bottom: 12px; }
 }
+.public-content-selection > .public-selection-body { position: relative; z-index: 1; }

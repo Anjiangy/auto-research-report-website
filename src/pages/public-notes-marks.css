@@ -1,7 +1,7 @@
 .public-notes-marks {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: 4;
   pointer-events: none;
 }
 
@@ -17,7 +17,6 @@
   position: absolute;
   border-radius: 3px;
   pointer-events: none;
-  mix-blend-mode: multiply;
 }
 
 .public-notes-mark {

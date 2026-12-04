@@ -104,7 +104,6 @@
 body.public-notes-open .reader-v3,
 body.public-notes-open .survey-page {
   margin-right: var(--public-notes-shift, 0px);
-  transition: margin-right 160ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { publicNoteView, type PublicNoteView } from "./public-notes-model";
-import { findPublicSelectionRange, revealPublicSelection } from "./public-selection-range";
+import { blockTextNodes, blockTextRange, findPublicSelectionRange, revealPublicSelection } from "./public-selection-range";
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
 import "./public-notes-marks.css";
 
@@ -11,9 +11,9 @@ const MARK_COLORS: Record<string, string> = {
 };
 
 function markColor(color: string | undefined): string {
-  if (!color) return MARK_COLORS.none;
+  if (!color) return MARK_COLORS.yellow;
   if (color.startsWith("#")) return color;
-  return MARK_COLORS[color] ?? MARK_COLORS.none;
+  return MARK_COLORS[color] ?? MARK_COLORS.yellow;
 }
 
 function parseHex(hex: string): [number, number, number] {
@@ -22,10 +22,9 @@ function parseHex(hex: string): [number, number, number] {
   return [Number.parseInt(value.slice(0, 2), 16), Number.parseInt(value.slice(2, 4), 16), Number.parseInt(value.slice(4, 6), 16)];
 }
 
-function opaqueWash(hex: string, surface: [number, number, number], alpha = 0.22): string {
+function opaqueWash(hex: string, _surface: [number, number, number], alpha = 0.22): string {
   const [r, g, b] = parseHex(hex);
-  const mix = (c: number, s: number) => Math.round(c * alpha + s * (1 - alpha));
-  return `rgb(${mix(r, surface[0])}, ${mix(g, surface[1])}, ${mix(b, surface[2])})`;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function surfaceColor(node: Element | null): [number, number, number] {
@@ -42,13 +41,6 @@ function surfaceColor(node: Element | null): [number, number, number] {
 }
 
 interface Rect { top: number; left: number; width: number; height: number }
-
-interface Entry {
-  view: PublicNoteView;
-  resolved: PublicSelection;
-  rects: Rect[];
-  span: number;
-}
 
 interface MarkGroup {
   key: string;
@@ -108,7 +100,8 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes }: Public
     if (!container || views.length === 0) { setMarks([]); return; }
     const base = container.getBoundingClientRect();
     const surface = surfaceColor(container);
-    const grouped = new Map<string, { block: Element; entries: Entry[] }>();
+    type BucketEntry = { view: PublicNoteView; resolved: PublicSelection; start: number; end: number; span: number };
+    const grouped = new Map<string, { block: HTMLElement; entries: BucketEntry[] }>();
     views.forEach((view) => {
       let resolved: PublicSelection;
       try {
@@ -118,45 +111,57 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes }: Public
       }
       const found = findPublicSelectionRange(container, resolved, blocks);
       if (!found) return;
-      const rects = Array.from(found.range.getClientRects())
-        .filter(rect => rect.width > 0 && rect.height > 0)
-        .map(rect => ({ top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height }));
-      if (rects.length === 0) return;
-      const block = found.block ?? container;
-      const key = block instanceof Element ? (block.getAttribute("data-report-pointer") ?? `block-${grouped.size}`) : `block-${grouped.size}`;
+      const key = found.block.getAttribute("data-report-pointer") ?? `block-${grouped.size}`;
+      const entry: BucketEntry = { view, resolved, start: resolved.start, end: resolved.end, span: resolved.end - resolved.start };
       const bucket = grouped.get(key);
-      const entry: Entry = { view, resolved, rects, span: found.range.toString().length };
       if (bucket) bucket.entries.push(entry);
-      else grouped.set(key, { block: block instanceof Element ? block : container, entries: [entry] });
+      else grouped.set(key, { block: found.block, entries: [entry] });
     });
     const next: MarkGroup[] = [];
     grouped.forEach((bucket, key) => {
       const { block, entries } = bucket;
       if (entries.length === 0) return;
       const ordered = [...entries].sort((a, b) => b.span - a.span);
-      const blockRect = block.getBoundingClientRect();
-      let badge = { top: blockRect.bottom - base.top - 16, left: blockRect.right - base.left + 4 };
-      try {
-        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode();
-        let last: Text | null = null;
-        while (node) { if ((node.textContent ?? "").trim()) last = node as Text; node = walker.nextNode(); }
-        if (last) {
-          const end = document.createRange();
-          end.setStart(last, Math.max(0, (last.textContent ?? "").length - 1));
-          end.setEnd(last, (last.textContent ?? "").length);
-          const rects = Array.from(end.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
-          const rect = rects[rects.length - 1];
-          if (rect) badge = { top: rect.bottom - base.top - 16, left: Math.min(rect.right - base.left + 4, base.width - 24) };
+      const text = blockTextNodes(block).map((node) => node.data).join("");
+      const length = Array.from(text).length;
+      const owner = new Int32Array(length).fill(-1);
+      ordered.forEach((entry, index) => {
+        for (let i = Math.max(0, entry.start); i < Math.min(entry.end, length); i += 1) owner[i] = index;
+      });
+      const paints: { color: string; rects: Rect[] }[] = [];
+      let badge: { top: number; left: number } | null = null;
+      ordered.forEach((entry, index) => {
+        if ((entry.view.color ?? "yellow") === "none") return;
+        let runStart = -1;
+        const flush = (runEnd: number) => {
+          if (runStart < 0) return;
+          const range = blockTextRange(block, runStart, runEnd);
+          runStart = -1;
+          if (!range) return;
+          const rects = Array.from(range.getClientRects())
+            .filter((rect) => rect.width > 0 && rect.height > 0)
+            .map((rect) => ({ top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height }));
+          if (rects.length === 0) return;
+          paints.push({ color: opaqueWash(markColor(entry.view.color), surface, 0.34), rects });
+          const last = rects[rects.length - 1];
+          if (!badge || last.top > badge.top) {
+            badge = { top: last.top + Math.max(0, last.height - 20), left: Math.min(last.left + last.width + 4, base.width - 24) };
+          }
+        };
+        for (let i = entry.start; i <= entry.end; i += 1) {
+          const inside = i < entry.end && i < length && owner[i] === index;
+          if (inside && runStart < 0) runStart = i;
+          if (!inside) flush(i);
         }
-      } catch { /* keep the paragraph-end fallback */ }
+      });
+      const fallback = block.getBoundingClientRect();
       next.push({
         key,
-        ids: entries.map(entry => entry.view.externalNoteId),
+        ids: entries.map((entry) => entry.view.externalNoteId),
         count: entries.length,
         color: markColor(ordered[0].view.color),
-        badge,
-        entries: ordered.map(entry => ({ color: opaqueWash(markColor(entry.view.color), surface), rects: entry.rects })),
+        badge: badge ?? { top: fallback.bottom - base.top - 16, left: fallback.right - base.left + 4 },
+        entries: paints,
         label: entries[0].view.highlightText.replace(/\s+/g, " ").slice(0, 40),
         reveal: entries[0].resolved,
       });

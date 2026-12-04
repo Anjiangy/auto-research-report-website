@@ -156,30 +156,25 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     return () => listAbort.current?.abort();
   }, [open, load, identity]);
 
-  // Fit the drawer into the free margin and only narrow the article by the
-  // overlap that remains, so the reading column never grows past its closed width.
+  // Measure the closed-state margin once, right before opening, then fit the
+  // drawer into that margin and only narrow the article by the overlap. Reading
+  // the gap while the shift is applied would otherwise feed it back into itself.
+  const gapRef = useRef(0);
+  const measureClosedGap = useCallback(() => {
+    const content = document.querySelector<HTMLElement>(".reader-v3, .survey-page");
+    if (content) gapRef.current = window.innerWidth - content.getBoundingClientRect().right;
+  }, []);
   useEffect(() => {
-    if (!open) return;
-    let frame = 0;
-    const apply = () => {
-      document.body.style.setProperty("--public-notes-shift", "0px");
+    if (!open) {
+      document.body.style.removeProperty("--public-notes-shift");
       document.body.style.removeProperty("--public-notes-drawer-width");
-      const content = document.querySelector<HTMLElement>(".reader-v3, .survey-page");
-      if (!content) return;
-      const gap = window.innerWidth - content.getBoundingClientRect().right;
-      const width = Math.min(380, Math.max(300, Math.round(gap)));
-      document.body.style.setProperty("--public-notes-drawer-width", `${width}px`);
-      document.body.style.setProperty("--public-notes-shift", `${Math.max(0, width - gap)}px`);
-    };
-    const schedule = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => requestAnimationFrame(apply));
-    };
-    schedule();
-    window.addEventListener("resize", schedule);
+      return;
+    }
+    const width = Math.min(380, Math.max(300, Math.round(gapRef.current || 380)));
+    const shift = Math.max(0, width - gapRef.current);
+    document.body.style.setProperty("--public-notes-drawer-width", `${width}px`);
+    document.body.style.setProperty("--public-notes-shift", `${shift}px`);
     return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", schedule);
       document.body.style.removeProperty("--public-notes-shift");
       document.body.style.removeProperty("--public-notes-drawer-width");
     };
@@ -200,6 +195,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     if (!selection) return;
     saveToken.current += 1;
     saveAbort.current?.abort();
+    measureClosedGap();
     setOpen(true);
     setError(null);
     setConflict(null);
@@ -303,6 +299,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     saveAbort.current?.abort();
     setError(null);
     setConflict(null);
+    measureClosedGap();
     setOpen(true);
     setEditor({
       mode: "edit",
@@ -321,6 +318,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   // In-article markers: one note opens the editor, several open that paragraph's list.
   useEffect(() => {
     if (!requestedNotes || requestedNotes.length === 0) return;
+    measureClosedGap();
     setOpen(true);
     if (!loadedOnce) return;
     const requested = new Set(requestedNotes);
@@ -455,7 +453,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   return (
     <>
       <button type="button" className="public-notes-tab" aria-expanded={open} aria-controls="public-notes-drawer"
-        onClick={() => { if (open) close(); else { setFocusGroup(null); setEditor(null); setOpen(true); } }}>
+        onClick={() => { if (open) close(); else { measureClosedGap(); setFocusGroup(null); setEditor(null); setOpen(true); } }}>
         笔记{groups.current.length > 0 ? <span className="public-notes-count">{groups.current.length}</span> : null}
       </button>
       <aside id="public-notes-drawer" className="public-notes-drawer" data-open={open}
