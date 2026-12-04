@@ -69,6 +69,16 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   const previewOnly = !workbenchEnabled && import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true";
   const enabled = workbenchEnabled || previewOnly;
   const active = selected?.target.dailyReportId === identity ? selected : null;
+  const [notesOpen, setNotesOpen] = useState(false);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const body = document.body;
+    const sync = () => setNotesOpen(body.classList.contains("public-notes-open"));
+    sync();
+    const observer = typeof MutationObserver === "undefined" ? null : new MutationObserver(sync);
+    observer?.observe(body, { attributes: true, attributeFilter: ["class"] });
+    return () => observer?.disconnect();
+  }, []);
   const toolsOpen = enabled && Boolean(active || message);
   const panelOpen = toolsOpen && (railWidth !== null || compactExpanded);
   const toolsContent = toolsOpen ? { selection: active, message, busy } : fadingContent;
@@ -197,6 +207,9 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     if (top + 240 > viewportHeight - 8) top = Math.max(80, anchorBox.top - 300);
     return { top, left, width, right: "auto" };
   })() : undefined;
+  const miniStyle = anchorBox ? {
+    top: Math.min(Math.max(anchorBox.top, 96), Math.max(96, viewportHeight - 120)),
+  } : undefined;
   return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {
@@ -211,10 +224,24 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     {enabled && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
       data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
       style={railWidth === null ? undefined : { width: railWidth }}>
-      {railWidth === null && toolsOpen && <button className="public-selection-trigger" ref={compactTrigger}
+      {railWidth === null && toolsOpen && !notesOpen && <button className="public-selection-trigger" ref={compactTrigger}
         type="button" aria-label="展开选文面板" aria-expanded={compactExpanded} aria-controls={panelId}
         style={triggerStyle}
         onClick={() => compactExpanded ? collapse() : setCompactExpanded(true)}>选文</button>}
+      {railWidth === null && notesOpen && toolsContent?.selection ? (
+        <div className="public-selection-mini" role="toolbar" aria-label="选文操作" data-selection-ignore="true" style={miniStyle}>
+          <button type="button" className="public-selection-mini-add" disabled={busy || !callbacks.current.onAddNote}
+            title={state?.session ? undefined : "登录工作台后即可保存笔记"}
+            onClick={() => {
+              const pending = toolsContent?.selection;
+              if (!pending) return;
+              dismiss();
+              callbacks.current.onAddNote?.(pending);
+            }}>{state?.session ? "添加笔记" : "登录后添加笔记"}</button>
+          <button type="button" disabled={busy} onClick={() => void verify()}>核验原文</button>
+          <button type="button" aria-label="复制原文定位链接" onClick={() => active && void copy(active.target)}>复制定位</button>
+        </div>
+      ) : (
       <aside id={panelId} className="public-selection-tools" aria-label="原文选取" data-selection-ignore="true"
         data-open={panelOpen} aria-hidden={!panelOpen} inert={!panelOpen}
         style={railWidth === null ? compactPanelStyle : undefined}>
@@ -242,6 +269,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
           <p role="status">{toolsContent?.busy ? "正在核验原文…" : toolsContent?.message}</p>
         </div>
       </aside>
+      )}
     </div>}
     {enabled && <PublicNotesMarks source={source} blocks={blocks} onOpenNote={onOpenNote} />}
   </div>;

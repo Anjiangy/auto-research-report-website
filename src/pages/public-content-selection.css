@@ -118,3 +118,36 @@
 @media (prefers-reduced-motion: reduce) {
   .public-selection-tools { transition: none; animation: none; transform: none; }
 }
+
+/* Floating selection toolbar shown while the notes drawer occupies the right edge. */
+.public-selection-mini {
+  position: fixed;
+  right: calc(var(--public-notes-drawer-width, 380px) + 16px);
+  z-index: 130;
+  display: inline-flex;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid #d8e0da;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 42, 30, 0.14);
+}
+.public-selection-mini button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid #d8e0da;
+  border-radius: 7px;
+  background: #fff;
+  color: #123a2a;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.public-selection-mini button:hover:not(:disabled) { background: #f2f7f4; }
+.public-selection-mini button:disabled { opacity: 0.5; cursor: not-allowed; }
+.public-selection-mini .public-selection-mini-add { background: #0f6b47; border-color: #0f6b47; color: #fff; }
+.public-selection-mini .public-selection-mini-add:hover:not(:disabled) { background: #0b5637; }
+@media (max-width: 720px) {
+  .public-selection-mini { right: 12px; top: auto !important; bottom: 12px; }
+}
