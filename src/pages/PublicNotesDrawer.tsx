@@ -98,7 +98,6 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   const saveToken = useRef(0);
   const closeButton = useRef<HTMLButtonElement | null>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
-  const baseWidth = useRef(0);
 
   const groups = useMemo(() => groupPublicNotes(items, identity ?? ""), [items, identity]);
   const visibleNotes = useMemo(() => {
@@ -157,15 +156,8 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     return () => listAbort.current?.abort();
   }, [open, load, identity]);
 
-  // Never let the reading column grow past its closed width: measure the
-  // baseline while the drawer is shut, then fit the drawer into the free margin
-  // and only shift the article by whatever overlap remains.
-  useEffect(() => {
-    if (open) return;
-    const content = document.querySelector<HTMLElement>(".reader-v3, .survey-page");
-    if (content) baseWidth.current = content.getBoundingClientRect().width;
-  }, [open, identity]);
-
+  // Fit the drawer into the free margin and only narrow the article by the
+  // overlap that remains, so the reading column never grows past its closed width.
   useEffect(() => {
     if (!open) return;
     let frame = 0;
@@ -174,12 +166,10 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       document.body.style.removeProperty("--public-notes-drawer-width");
       const content = document.querySelector<HTMLElement>(".reader-v3, .survey-page");
       if (!content) return;
-      const rect = content.getBoundingClientRect();
-      const drift = Math.max(0, rect.width - (baseWidth.current || rect.width));
-      const gap = window.innerWidth - rect.right - drift;
+      const gap = window.innerWidth - content.getBoundingClientRect().right;
       const width = Math.min(380, Math.max(300, Math.round(gap)));
       document.body.style.setProperty("--public-notes-drawer-width", `${width}px`);
-      document.body.style.setProperty("--public-notes-shift", `${drift + Math.max(0, width - gap)}px`);
+      document.body.style.setProperty("--public-notes-shift", `${Math.max(0, width - gap)}px`);
     };
     const schedule = () => {
       cancelAnimationFrame(frame);
