@@ -163,13 +163,13 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     let frame = 0;
     const apply = () => {
       document.body.style.setProperty("--public-notes-shift", "0px");
+      document.body.style.removeProperty("--public-notes-drawer-width");
       const content = document.querySelector<HTMLElement>(".reader-v3, .survey-page");
-      const drawer = document.getElementById("public-notes-drawer");
-      const width = drawer ? drawer.getBoundingClientRect().width : 380;
-      if (!content || !Number.isFinite(width) || width <= 0) return;
+      if (!content) return;
       const gap = window.innerWidth - content.getBoundingClientRect().right;
-      const shift = gap >= width ? 0 : Math.min(width, Math.max(0, width - gap));
-      document.body.style.setProperty("--public-notes-shift", `${Math.round(shift)}px`);
+      const width = Math.min(380, Math.max(300, Math.round(gap)));
+      document.body.style.setProperty("--public-notes-drawer-width", `${width}px`);
+      document.body.style.setProperty("--public-notes-shift", `${Math.max(0, width - gap)}px`);
     };
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -181,6 +181,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);
       document.body.style.removeProperty("--public-notes-shift");
+      document.body.style.removeProperty("--public-notes-drawer-width");
     };
   }, [open]);
 
