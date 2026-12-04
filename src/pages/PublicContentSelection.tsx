@@ -19,10 +19,10 @@ export interface PublicContentSelectionProps {
   /** Opens the public notes drawer with this capture; the selection stays displayed in the rail. */
   onAddNote?: (selection: PublicSelection) => void;
   /** Jumps to one existing note, addressed from an in-article marker. */
-  onOpenNote?: (externalNoteId: string) => void;
+  onOpenNotes?: (externalNoteIds: string[]) => void;
 }
 
-export default function PublicContentSelection({ source, blocks, children, onSelectionChange, onVerifiedSelection, onAddNote, onOpenNote }: PublicContentSelectionProps) {
+export default function PublicContentSelection({ source, blocks, children, onSelectionChange, onVerifiedSelection, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
   const anchor = query.get("selection");
@@ -207,9 +207,6 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     if (top + 240 > viewportHeight - 8) top = Math.max(80, anchorBox.top - 300);
     return { top, left, width, right: "auto" };
   })() : undefined;
-  const miniStyle = anchorBox ? {
-    top: Math.min(Math.max(anchorBox.top, 96), Math.max(96, viewportHeight - 120)),
-  } : undefined;
   return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {
@@ -229,7 +226,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         style={triggerStyle}
         onClick={() => compactExpanded ? collapse() : setCompactExpanded(true)}>选文</button>}
       {notesOpen && toolsContent?.selection ? (
-        <div className="public-selection-mini" role="toolbar" aria-label="选文操作" data-selection-ignore="true" style={miniStyle}>
+        <div className="public-selection-mini" role="toolbar" aria-label="选文操作" data-selection-ignore="true">
           <button type="button" className="public-selection-mini-add" disabled={busy || !callbacks.current.onAddNote}
             title={state?.session ? undefined : "登录工作台后即可保存笔记"}
             onClick={() => {
@@ -272,6 +269,6 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       </aside>
       )}
     </div>}
-    {enabled && <PublicNotesMarks source={source} blocks={blocks} onOpenNote={onOpenNote} />}
+    {enabled && <PublicNotesMarks source={source} blocks={blocks} onOpenNotes={onOpenNotes} />}
   </div>;
 }

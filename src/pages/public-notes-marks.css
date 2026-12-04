@@ -33,6 +33,7 @@
 
 .public-notes-mark:hover { transform: scale(1.08); }
 .public-notes-mark:focus-visible { outline: 2px solid #1f6b4f; outline-offset: 2px; }
+.public-notes-mark--stacked { font-size: 10px; font-weight: 700; letter-spacing: -0.02em; }
 
 @media (prefers-reduced-motion: reduce) {
   .public-notes-mark:hover { transform: none; }

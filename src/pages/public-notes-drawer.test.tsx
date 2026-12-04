@@ -187,8 +187,24 @@ describe("public notes drawer", () => {
   it("opens the requested note from an in-article marker", async () => {
     const handled = vi.fn();
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}}
-      requestedNoteId="note-1" onRequestedNoteHandled={handled} />);
+      requestedNotes={["note-1"]} onRequestedNotesHandled={handled} />);
     expect(await screen.findByLabelText("自写笔记正文")).toBeTruthy();
+    expect(handled).toHaveBeenCalled();
+  });
+
+  it("opens the paragraph list when a marker groups several notes", async () => {
+    const handled = vi.fn();
+    mocks.listItems.mockResolvedValue({
+      items: [storedNote(), storedNote({ externalNoteId: "note-2", noteId: "n-2", noteMarkdown: "同段第二条" })],
+      nextCursor: null,
+      hasMore: false,
+    });
+    render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}}
+      requestedNotes={["note-1", "note-2"]} onRequestedNotesHandled={handled} />);
+    expect(await screen.findByText("本段落共 2 条笔记")).toBeTruthy();
+    expect(screen.getByText("同段第二条")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回全部笔记" }));
+    expect(screen.queryByText("本段落共 2 条笔记")).toBeNull();
     expect(handled).toHaveBeenCalled();
   });
 });

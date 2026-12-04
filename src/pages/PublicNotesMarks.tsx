@@ -23,30 +23,34 @@ function rgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-interface MarkBox {
-  id: string;
-  label: string;
+interface MarkGroup {
+  key: string;
+  ids: string[];
+  count: number;
   color: string;
+  label: string;
   rects: { top: number; left: number; width: number; height: number }[];
   badge: { top: number; left: number };
-  view: PublicNoteView;
+  anchor: string;
+  dailyReportId: string;
+  highlightText: string;
 }
 
 interface PublicNotesMarksProps {
   source: PublicSource;
   blocks: PublicProjection;
-  onOpenNote?: (externalNoteId: string) => void;
+  onOpenNotes?: (externalNoteIds: string[]) => void;
 }
 
-/** In-article overlays for notes on this exact document version: a colored wash and a clickable marker. */
-export default function PublicNotesMarks({ source, blocks, onOpenNote }: PublicNotesMarksProps) {
+/** In-article overlays for notes on this exact document version: a colored wash and one marker per quoted passage. */
+export default function PublicNotesMarks({ source, blocks, onOpenNotes }: PublicNotesMarksProps) {
   const identity = sourceIdentity(source);
   const state = useWorkbenchSession();
   const api = useMemo(() => state ? new WorkbenchNotesApi(state.api) : null, [state?.api]);
   const layer = useRef<HTMLDivElement>(null);
   const [container, setContainer] = useState<HTMLElement | null>(null);
   const [views, setViews] = useState<PublicNoteView[]>([]);
-  const [marks, setMarks] = useState<MarkBox[]>([]);
+  const [marks, setMarks] = useState<MarkGroup[]>([]);
   const hasSession = Boolean(state?.session);
 
   useEffect(() => {
@@ -78,11 +82,19 @@ export default function PublicNotesMarks({ source, blocks, onOpenNote }: PublicN
   const compute = useCallback(() => {
     if (!container || views.length === 0) { setMarks([]); return; }
     const base = container.getBoundingClientRect();
-    const next: MarkBox[] = [];
-    views.forEach((view, index) => {
+    const grouped = new Map<string, PublicNoteView[]>();
+    views.forEach((view) => {
+      const key = `${view.dailyReportId}|${view.anchor}`;
+      const list = grouped.get(key);
+      if (list) list.push(view);
+      else grouped.set(key, [view]);
+    });
+    const next: MarkGroup[] = [];
+    grouped.forEach((list, key) => {
+      const first = list[0];
       let resolved;
       try {
-        resolved = resolvePublicSelection(source, blocks, { dailyReportId: view.dailyReportId, anchor: view.anchor }, view.highlightText);
+        resolved = resolvePublicSelection(source, blocks, { dailyReportId: first.dailyReportId, anchor: first.anchor }, first.highlightText);
       } catch {
         return;
       }
@@ -93,15 +105,17 @@ export default function PublicNotesMarks({ source, blocks, onOpenNote }: PublicN
         .map(rect => ({ top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height }));
       if (rects.length === 0) return;
       const last = rects[rects.length - 1];
-      const color = markColor(view.color);
-      const offset = (index % 3) * 22;
       next.push({
-        id: view.externalNoteId,
-        label: view.highlightText.replace(/\s+/g, " ").slice(0, 40),
-        color,
+        key,
+        ids: list.map((view) => view.externalNoteId),
+        count: list.length,
+        color: markColor(first.color),
+        label: first.highlightText.replace(/\s+/g, " ").slice(0, 40),
         rects,
-        badge: { top: last.top + 1, left: Math.min(last.left + last.width + 6 + offset, base.width - 26) },
-        view,
+        badge: { top: last.top + 1, left: Math.min(last.left + last.width + 6, base.width - 26) },
+        anchor: first.anchor,
+        dailyReportId: first.dailyReportId,
+        highlightText: first.highlightText,
       });
     });
     setMarks(next);
@@ -121,23 +135,25 @@ export default function PublicNotesMarks({ source, blocks, onOpenNote }: PublicN
     };
   }, [compute, container]);
 
-  function open(mark: MarkBox) {
+  function open(mark: MarkGroup) {
     if (container) {
       try {
-        const resolved = resolvePublicSelection(source, blocks, { dailyReportId: mark.view.dailyReportId, anchor: mark.view.anchor }, mark.view.highlightText);
+        const resolved = resolvePublicSelection(source, blocks, { dailyReportId: mark.dailyReportId, anchor: mark.anchor }, mark.highlightText);
         revealPublicSelection(container, resolved, blocks);
       } catch { /* the marker stays useful even if the DOM changed */ }
     }
-    onOpenNote?.(mark.id);
+    onOpenNotes?.(mark.ids);
   }
 
   return <div className="public-notes-marks" ref={layer} data-selection-ignore="true">
-    {marks.map(mark => <Fragment key={mark.id}>
-      {mark.rects.map((rect, index) => <span key={`${mark.id}-${index}`} className="public-notes-highlight" aria-hidden="true"
+    {marks.map(mark => <Fragment key={mark.key}>
+      {mark.rects.map((rect, index) => <span key={`${mark.key}-${index}`} className="public-notes-highlight" aria-hidden="true"
         style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: rgba(mark.color, 0.22) }} />)}
-      <button type="button" className="public-notes-mark" title={`打开笔记：${mark.label}`} aria-label={`打开笔记：${mark.label}`}
+      <button type="button" className={`public-notes-mark${mark.count > 1 ? " public-notes-mark--stacked" : ""}`}
+        title={mark.count > 1 ? `打开该段落的 ${mark.count} 条笔记` : `打开笔记：${mark.label}`}
+        aria-label={mark.count > 1 ? `打开该段落的 ${mark.count} 条笔记` : `打开笔记：${mark.label}`}
         style={{ top: mark.badge.top, left: mark.badge.left, backgroundColor: mark.color }}
-        onClick={() => open(mark)}>✎</button>
+        onClick={() => open(mark)}>{mark.count > 1 ? mark.count : "✎"}</button>
     </Fragment>)}
   </div>;
 }

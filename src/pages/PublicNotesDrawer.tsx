@@ -30,9 +30,14 @@ export interface PublicNotesDrawerProps {
   selection: PublicSelection | null;
   /** Called after the drawer consumes or discards the pending selection. */
   onSelectionHandled: () => void;
-  /** An in-article marker asked for this note; the drawer opens it for editing. */
-  requestedNoteId?: string | null;
-  onRequestedNoteHandled?: () => void;
+  /** In-article markers asked for these notes: one opens the editor, several open the paragraph list. */
+  requestedNotes?: string[] | null;
+  onRequestedNotesHandled?: () => void;
+}
+
+interface FocusGroup {
+  ids: string[];
+  anchor: string;
 }
 
 interface EditorState {
@@ -61,7 +66,7 @@ function freshKey(externalNoteId: string, version: number): string {
   return `pub-note-${externalNoteId}-${version}-${Date.now()}`;
 }
 
-export default function PublicNotesDrawer({ source, selection, onSelectionHandled, requestedNoteId, onRequestedNoteHandled }: PublicNotesDrawerProps) {
+export default function PublicNotesDrawer({ source, selection, onSelectionHandled, requestedNotes, onRequestedNotesHandled }: PublicNotesDrawerProps) {
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = useMemo(() => {
     try {
@@ -85,6 +90,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [focusGroup, setFocusGroup] = useState<FocusGroup | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   const listAbort = useRef<AbortController | null>(null);
@@ -94,6 +100,11 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   const lastFocus = useRef<HTMLElement | null>(null);
 
   const groups = useMemo(() => groupPublicNotes(items, identity ?? ""), [items, identity]);
+  const visibleNotes = useMemo(() => {
+    if (!focusGroup) return groups.current;
+    const ids = new Set(focusGroup.ids);
+    return groups.current.filter((view) => ids.has(view.externalNoteId));
+  }, [focusGroup, groups]);
   const canWrite = Boolean(session && session.member.role !== "viewer");
 
   const fetchAll = useCallback(async (signal?: AbortSignal) => {
@@ -145,11 +156,40 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     return () => listAbort.current?.abort();
   }, [open, load, identity]);
 
+  // Shift the reading column only when the drawer would otherwise cover it; wide
+  // viewports keep their full-width article and let the drawer use the margin.
+  useEffect(() => {
+    if (!open) return;
+    let frame = 0;
+    const apply = () => {
+      document.body.style.setProperty("--public-notes-shift", "0px");
+      const content = document.querySelector<HTMLElement>(".reader-v3, .survey-page");
+      const drawer = document.getElementById("public-notes-drawer");
+      const width = drawer ? drawer.getBoundingClientRect().width : 380;
+      if (!content || !Number.isFinite(width) || width <= 0) return;
+      const gap = window.innerWidth - content.getBoundingClientRect().right;
+      const shift = gap >= width ? 0 : Math.min(width, Math.max(0, 2 * (width - gap)));
+      document.body.style.setProperty("--public-notes-shift", `${Math.round(shift)}px`);
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => requestAnimationFrame(apply));
+    };
+    schedule();
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", schedule);
+      document.body.style.removeProperty("--public-notes-shift");
+    };
+  }, [open]);
+
   // A document/version switch never carries an editor, request or selection across.
   useEffect(() => {
     saveToken.current += 1;
     saveAbort.current?.abort();
     setEditor(null);
+    setFocusGroup(null);
     setError(null);
     setConflict(null);
   }, [identity]);
@@ -199,6 +239,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     listAbort.current?.abort();
     setOpen(false);
     setEditor(null);
+    setFocusGroup(null);
     setError(null);
     setConflict(null);
     if (selection) onSelectionHandled();
@@ -276,21 +317,23 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     });
   }, []);
 
-  // An in-article marker opens the matching note once the visible list has loaded.
+  // In-article markers: one note opens the editor, several open that paragraph's list.
   useEffect(() => {
-    if (!requestedNoteId) return;
+    if (!requestedNotes || requestedNotes.length === 0) return;
     setOpen(true);
-    // The list only loads when the drawer is open, so wait for the first settled load
-    // instead of consuming the request against an empty list.
     if (!loadedOnce) return;
-    const match = items
+    const requested = new Set(requestedNotes);
+    const matches = items
       .map((item) => publicNoteView(item))
-      .find((view): view is PublicNoteView => view !== null && view.externalNoteId === requestedNoteId);
-    if (match) {
-      startEdit(match);
+      .filter((view): view is PublicNoteView => view !== null && requested.has(view.externalNoteId));
+    if (requestedNotes.length === 1) {
+      if (matches[0]) startEdit(matches[0]);
+    } else if (matches.length > 0) {
+      setEditor(null);
+      setFocusGroup({ ids: requestedNotes, anchor: matches[0].anchor });
     }
-    onRequestedNoteHandled?.();
-  }, [requestedNoteId, items, loadedOnce, startEdit, onRequestedNoteHandled]);
+    onRequestedNotesHandled?.();
+  }, [requestedNotes, items, loadedOnce, startEdit, onRequestedNotesHandled]);
 
   const save = useCallback(async (draft: NoteEditorDraft) => {    const client = apiRef.current;
     if (!client || !editor) return;
@@ -411,7 +454,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   return (
     <>
       <button type="button" className="public-notes-tab" aria-expanded={open} aria-controls="public-notes-drawer"
-        onClick={() => { if (open) close(); else setOpen(true); }}>
+        onClick={() => { if (open) close(); else { setFocusGroup(null); setEditor(null); setOpen(true); } }}>
         笔记{groups.current.length > 0 ? <span className="public-notes-count">{groups.current.length}</span> : null}
       </button>
       <aside id="public-notes-drawer" className="public-notes-drawer" data-open={open}
@@ -449,12 +492,20 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
           <div className="public-notes-body">
             {loading ? <p className="public-notes-empty">正在加载笔记…</p> : null}
             {error ? <p className="public-notes-error" role="alert">{error}</p> : null}
-            {!loading && groups.current.length === 0 ? (
-              <p className="public-notes-empty">这个版本还没有笔记。选中正文文字后点「添加笔记」。</p>
+            {focusGroup ? (
+              <div className="public-notes-group">
+                <span>本段落共 {visibleNotes.length} 条笔记</span>
+                <button type="button" className="public-notes-back" onClick={() => setFocusGroup(null)}>返回全部笔记</button>
+              </div>
             ) : null}
-            {truncated ? <p className="public-notes-empty">笔记较多，仅显示最近 1000 条。</p> : null}
-            <ul className="public-notes-list">{groups.current.map(renderNote)}</ul>
-            {groups.otherVersions.length > 0 ? (
+            {!loading && visibleNotes.length === 0 ? (
+              <p className="public-notes-empty">
+                {focusGroup ? "这段内容的笔记已全部删除。" : "这个版本还没有笔记。选中正文文字后点「添加笔记」。"}
+              </p>
+            ) : null}
+            {truncated && !focusGroup ? <p className="public-notes-empty">笔记较多，仅显示最近 1000 条。</p> : null}
+            <ul className="public-notes-list">{visibleNotes.map(renderNote)}</ul>
+            {!focusGroup && groups.otherVersions.length > 0 ? (
               <details className="public-notes-versions">
                 <summary>其他版本的笔记（{groups.otherVersions.length}）</summary>
                 <ul className="public-notes-list">{groups.otherVersions.map(renderNote)}</ul>
