@@ -1,7 +1,7 @@
 .public-notes-marks {
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: 3;
   pointer-events: none;
 }
 
@@ -12,16 +12,12 @@
   pointer-events: none;
 }
 
-.reader-v3,
-.survey-page {
-  position: relative;
-  isolation: isolate;
-}
 
 .public-notes-highlight {
   position: absolute;
   border-radius: 3px;
   pointer-events: none;
+  mix-blend-mode: multiply;
 }
 
 .public-notes-mark {
