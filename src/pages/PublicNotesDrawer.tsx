@@ -168,7 +168,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       const width = drawer ? drawer.getBoundingClientRect().width : 380;
       if (!content || !Number.isFinite(width) || width <= 0) return;
       const gap = window.innerWidth - content.getBoundingClientRect().right;
-      const shift = gap >= width ? 0 : Math.min(width, Math.max(0, 2 * (width - gap)));
+      const shift = gap >= width ? 0 : Math.min(width, Math.max(0, width - gap));
       document.body.style.setProperty("--public-notes-shift", `${Math.round(shift)}px`);
     };
     const schedule = () => {
