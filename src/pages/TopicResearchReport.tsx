@@ -281,6 +281,7 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
   const [analysisOpen, setAnalysisOpen] = useState(mode === "full");
   const [historyRequested, setHistoryRequested] = useState(false);
   const [noteSelection, setNoteSelection] = useState<PublicSelection | null>(null);
+  const [requestedNote, setRequestedNote] = useState<string | null>(null);
   useEffect(() => {
     if (mode === "full") setAnalysisOpen(true);
   }, [mode]);
@@ -340,7 +341,7 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
   </div>;
   const body = (
     <PublicContentSelection source={{ kind: "topic", id: topic.id, version: report.version }} blocks={projection}
-      onAddNote={setNoteSelection}>
+      onAddNote={setNoteSelection} onOpenNote={setRequestedNote}>
     <div className="survey-layout"><nav className="survey-toc" aria-label="专题报告目录"><span>本报告</span>{toc.map((part, index) => <ReportJump key={part.id} id={part.id} aria-current={query.get("part") === part.id ? "location" : undefined}><small>{String(index + 1).padStart(2, "0")}</small>{part.title}</ReportJump>)}<div className="survey-toc-note">可按研究问题阅读，引用编号可定位到对应来源。</div></nav><article id="survey-paper" tabIndex={-1} className="survey-paper" aria-label="动态报告正文">
       {embedded && <h2>{report.title}</h2>}
       <section id="survey-abstract" tabIndex={-1} className="survey-abstract">
@@ -432,7 +433,8 @@ export default function TopicResearchReport({ topic, report, embedded = false }:
     </PublicContentSelection>
   );
   const notesDrawer = <PublicNotesDrawer source={{ kind: "topic", id: topic.id, version: report.version }} selection={noteSelection}
-    onSelectionHandled={() => setNoteSelection(null)} />;
+    onSelectionHandled={() => setNoteSelection(null)}
+    requestedNoteId={requestedNote} onRequestedNoteHandled={() => setRequestedNote(null)} />;
   const previousRevision = readingSurvey(topic)?.update.previousRevision;
 
   const updateDate = report.changelog[report.changelog.length - 1]?.date;

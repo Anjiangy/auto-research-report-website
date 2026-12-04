@@ -232,10 +232,11 @@ export default function DailyReportReader({
   const currentHighlightedSection = activeSection || section || report.sections[0]?.key;
 
   const [noteSelection, setNoteSelection] = useState<PublicSelection | null>(null);
+  const [requestedNote, setRequestedNote] = useState<string | null>(null);
 
   return (
     <PublicContentSelection source={{ kind: "daily", id: day, version: version.sha256 }} blocks={projection}
-      onAddNote={setNoteSelection}>
+      onAddNote={setNoteSelection} onOpenNote={setRequestedNote}>
     <div className="reader-v3">
       <div className="reader-progress-track" aria-hidden="true">
         <span style={{ width: `${scrollProgress}%` }} />
@@ -681,7 +682,8 @@ export default function DailyReportReader({
       </div>
     </div>
     <PublicNotesDrawer source={{ kind: "daily", id: day, version: version.sha256 }} selection={noteSelection}
-      onSelectionHandled={() => setNoteSelection(null)} />
+      onSelectionHandled={() => setNoteSelection(null)}
+      requestedNoteId={requestedNote} onRequestedNoteHandled={() => setRequestedNote(null)} />
     </PublicContentSelection>
   );
 }

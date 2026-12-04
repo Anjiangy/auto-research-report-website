@@ -183,4 +183,12 @@ describe("public notes drawer", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(document.body.classList.contains("public-notes-open")).toBe(false));
   });
+
+  it("opens the requested note from an in-article marker", async () => {
+    const handled = vi.fn();
+    render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}}
+      requestedNoteId="note-1" onRequestedNoteHandled={handled} />);
+    expect(await screen.findByLabelText("自写笔记正文")).toBeTruthy();
+    expect(handled).toHaveBeenCalled();
+  });
 });

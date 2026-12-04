@@ -92,10 +92,16 @@
   top: calc(var(--header-height, 72px) + 20px);
   right: 8px;
   z-index: 81;
-  background: var(--bg-surface, Canvas);
-  color: var(--ink-primary, CanvasText);
-  box-shadow: var(--shadow-md, 0 4px 18px #0002);
+  padding: 5px 10px;
+  min-height: 30px;
+  border-color: transparent;
+  background: #0f6b47;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(15, 107, 71, 0.32);
 }
+.public-selection-trigger::before { content: "✎"; margin-right: 4px; }
+.public-selection-trigger:hover { background: #0b5637; }
 .public-selection-rail[data-placement="compact"] .public-selection-tools {
   position: fixed;
   top: calc(var(--header-height, 72px) + 60px);

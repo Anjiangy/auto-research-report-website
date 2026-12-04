@@ -1,45 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { codePointOffsetToUtf16Offset } from "./WorkbenchReportSelection";
+import PublicNotesMarks from "./PublicNotesMarks";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { workbenchLoginEntry } from "./workbench-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
+import { revealPublicSelection } from "./public-selection-range";
 import { capturePublicSelection, PUBLIC_PROJECTION, publicSelectionPath, resolvePublicSelection, sourceIdentity,
   type PublicProjection, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import "./public-content-selection.css";
 
-/** Never mutate React's DOM with mark wrappers. Use a browser Range for replay. */
-export function revealPublicSelection(container: HTMLElement, selected: PublicSelection, blocks?: PublicProjection): boolean {
-  const block = [...container.querySelectorAll<HTMLElement>("[data-report-pointer]")]
-    .find(node => node.dataset.reportPointer === selected.blockPointer);
-  if (!block) return false;
-  const nodes: Text[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === 1 && (node as Element).getAttribute("data-selection-ignore") === "true") return;
-    if (node.nodeType === 3) nodes.push(node as Text);
-    else node.childNodes.forEach(walk);
-  };
-  walk(block);
-  const text = nodes.map(n => n.data).join("");
-  if (blocks && text !== blocks.get(selected.blockPointer)) return false;
-  const start = codePointOffsetToUtf16Offset(text, selected.start), end = codePointOffsetToUtf16Offset(text, selected.end);
-  if (text.slice(start, end) !== selected.highlightText) return false;
-  const range = container.ownerDocument.createRange();
-  let offset = 0, started = false, ended = false;
-  for (const node of nodes) {
-    if (!started && start < offset + node.length) { range.setStart(node, start - offset); started = true; }
-    if (!ended && end <= offset + node.length) { range.setEnd(node, end - offset); ended = true; break; }
-    offset += node.length;
-  }
-  if (!started || !ended) return false;
-  for (let node: HTMLElement | null = block; node; node = node.parentElement) {
-    if (node.tagName === "DETAILS") (node as HTMLDetailsElement).open = true;
-  }
-  block.scrollIntoView?.({ block: "center" });
-  const selection = container.ownerDocument.defaultView?.getSelection();
-  selection?.removeAllRanges(); selection?.addRange(range);
-  return true;
-}
+export { revealPublicSelection } from "./public-selection-range";
 
 export interface PublicContentSelectionProps {
   source: PublicSource; blocks: PublicProjection; children: ReactNode;
@@ -48,9 +18,11 @@ export interface PublicContentSelectionProps {
   onVerifiedSelection?: (selection: PublicSelection) => void;
   /** Opens the public notes drawer with this capture; the selection stays displayed in the rail. */
   onAddNote?: (selection: PublicSelection) => void;
+  /** Jumps to one existing note, addressed from an in-article marker. */
+  onOpenNote?: (externalNoteId: string) => void;
 }
 
-export default function PublicContentSelection({ source, blocks, children, onSelectionChange, onVerifiedSelection, onAddNote }: PublicContentSelectionProps) {
+export default function PublicContentSelection({ source, blocks, children, onSelectionChange, onVerifiedSelection, onAddNote, onOpenNote }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
   const anchor = query.get("selection");
@@ -271,5 +243,6 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         </div>
       </aside>
     </div>}
+    {enabled && <PublicNotesMarks source={source} blocks={blocks} onOpenNote={onOpenNote} />}
   </div>;
 }

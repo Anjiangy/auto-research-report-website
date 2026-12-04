@@ -30,6 +30,9 @@ export interface PublicNotesDrawerProps {
   selection: PublicSelection | null;
   /** Called after the drawer consumes or discards the pending selection. */
   onSelectionHandled: () => void;
+  /** An in-article marker asked for this note; the drawer opens it for editing. */
+  requestedNoteId?: string | null;
+  onRequestedNoteHandled?: () => void;
 }
 
 interface EditorState {
@@ -58,7 +61,7 @@ function freshKey(externalNoteId: string, version: number): string {
   return `pub-note-${externalNoteId}-${version}-${Date.now()}`;
 }
 
-export default function PublicNotesDrawer({ source, selection, onSelectionHandled }: PublicNotesDrawerProps) {
+export default function PublicNotesDrawer({ source, selection, onSelectionHandled, requestedNoteId, onRequestedNoteHandled }: PublicNotesDrawerProps) {
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = useMemo(() => {
     try {
@@ -271,8 +274,22 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     });
   }, []);
 
-  const save = useCallback(async (draft: NoteEditorDraft) => {
-    const client = apiRef.current;
+  // An in-article marker opens the matching note once the visible list has loaded.
+  useEffect(() => {
+    if (!requestedNoteId) return;
+    setOpen(true);
+    const match = items
+      .map((item) => publicNoteView(item))
+      .find((view): view is PublicNoteView => view !== null && view.externalNoteId === requestedNoteId);
+    if (match) {
+      startEdit(match);
+      onRequestedNoteHandled?.();
+    } else if (!loading) {
+      onRequestedNoteHandled?.();
+    }
+  }, [requestedNoteId, items, loading, startEdit, onRequestedNoteHandled]);
+
+  const save = useCallback(async (draft: NoteEditorDraft) => {    const client = apiRef.current;
     if (!client || !editor) return;
     const token = saveToken.current + 1;
     saveToken.current = token;
@@ -316,6 +333,7 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       setEditor(null);
       onSelectionHandled();
       await load();
+      window.dispatchEvent(new Event("public-notes-changed"));
     } catch (caught) {
       if (token !== saveToken.current || isAgentAbortError(caught)) return;
       if (caught instanceof AgentApiError && caught.status === 409) {
@@ -350,7 +368,10 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
       );
       const problem = receiptProblem(receipt);
       if (problem) setError(problem);
-      else await load();
+      else {
+        await load();
+        window.dispatchEvent(new Event("public-notes-changed"));
+      }
     } catch (caught) {
       if (caught instanceof AgentApiError && caught.status === 409) {
         await recoverConflict(view.externalNoteId, saveToken.current);

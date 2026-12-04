@@ -83,7 +83,9 @@ it("restores a pinned deep link and passes only server-verified text to feature 
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   vi.stubEnv("VITE_PUBLIC_SELECTION_PREVIEW", "true"); // The real workbench retains verification.
   const target = { dailyReportId: sourceIdentity(sources.topic), anchor: encodePublicAnchor("/abstract", 2, 3) };
-  const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ target, highlightText: "😀", projectionVersion: golden.projectionVersion, artifactSha256: "c".repeat(64) }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  const payload = { target, highlightText: "😀", projectionVersion: golden.projectionVersion, artifactSha256: "c".repeat(64) };
+  // The page also lists notes for in-article markers, so every request needs its own Response body.
+  const request = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } })));
   vi.stubGlobal("fetch", request);
   const clearListeners = new Set<() => void>();
   vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
