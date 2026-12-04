@@ -123,7 +123,7 @@
 .public-selection-mini {
   position: fixed;
   right: calc(var(--public-notes-drawer-width, 380px) + 16px);
-  top: calc(50% - 23px);
+  top: calc(var(--header-height, 72px) + 12px);
   z-index: 130;
   display: inline-flex;
   gap: 6px;

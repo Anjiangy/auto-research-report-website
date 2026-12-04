@@ -3,7 +3,7 @@ import { useWorkbenchSession } from "./WorkbenchSession";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { publicNoteView, type PublicNoteView } from "./public-notes-model";
 import { findPublicSelectionRange, revealPublicSelection } from "./public-selection-range";
-import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSource } from "./public-content-source";
+import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
 import "./public-notes-marks.css";
 
 const MARK_COLORS: Record<string, string> = {
@@ -16,11 +16,38 @@ function markColor(color: string | undefined): string {
   return MARK_COLORS[color] ?? MARK_COLORS.none;
 }
 
-function rgba(hex: string, alpha: number): string {
+function parseHex(hex: string): [number, number, number] {
   const value = hex.replace("#", "");
-  if (value.length !== 6) return `rgba(100, 116, 139, ${alpha})`;
-  const r = Number.parseInt(value.slice(0, 2), 16), g = Number.parseInt(value.slice(2, 4), 16), b = Number.parseInt(value.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  if (value.length !== 6) return [100, 116, 139];
+  return [Number.parseInt(value.slice(0, 2), 16), Number.parseInt(value.slice(2, 4), 16), Number.parseInt(value.slice(4, 6), 16)];
+}
+
+function opaqueWash(hex: string, surface: [number, number, number], alpha = 0.22): string {
+  const [r, g, b] = parseHex(hex);
+  const mix = (c: number, s: number) => Math.round(c * alpha + s * (1 - alpha));
+  return `rgb(${mix(r, surface[0])}, ${mix(g, surface[1])}, ${mix(b, surface[2])})`;
+}
+
+function surfaceColor(node: Element | null): [number, number, number] {
+  let current: Element | null = node;
+  while (current) {
+    const raw = getComputedStyle(current).backgroundColor;
+    const match = raw.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+    if (match && (match[4] === undefined || Number(match[4]) > 0.5)) {
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    }
+    current = current.parentElement;
+  }
+  return [255, 255, 255];
+}
+
+interface Rect { top: number; left: number; width: number; height: number }
+
+interface Entry {
+  view: PublicNoteView;
+  resolved: PublicSelection;
+  rects: Rect[];
+  span: number;
 }
 
 interface MarkGroup {
@@ -28,12 +55,10 @@ interface MarkGroup {
   ids: string[];
   count: number;
   color: string;
-  label: string;
-  rects: { top: number; left: number; width: number; height: number }[];
   badge: { top: number; left: number };
-  anchor: string;
-  dailyReportId: string;
-  highlightText: string;
+  entries: { color: string; rects: Rect[] }[];
+  label: string;
+  reveal: PublicSelection;
 }
 
 interface PublicNotesMarksProps {
@@ -42,7 +67,7 @@ interface PublicNotesMarksProps {
   onOpenNotes?: (externalNoteIds: string[]) => void;
 }
 
-/** In-article overlays for notes on this exact document version: a colored wash and one marker per quoted passage. */
+/** One wash per note plus a single marker at the end of each annotated paragraph. */
 export default function PublicNotesMarks({ source, blocks, onOpenNotes }: PublicNotesMarksProps) {
   const identity = sourceIdentity(source);
   const state = useWorkbenchSession();
@@ -82,19 +107,12 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes }: Public
   const compute = useCallback(() => {
     if (!container || views.length === 0) { setMarks([]); return; }
     const base = container.getBoundingClientRect();
-    const grouped = new Map<string, PublicNoteView[]>();
+    const surface = surfaceColor(container);
+    const grouped = new Map<string, { block: Element; entries: Entry[] }>();
     views.forEach((view) => {
-      const key = `${view.dailyReportId}|${view.anchor}`;
-      const list = grouped.get(key);
-      if (list) list.push(view);
-      else grouped.set(key, [view]);
-    });
-    const next: MarkGroup[] = [];
-    grouped.forEach((list, key) => {
-      const first = list[0];
-      let resolved;
+      let resolved: PublicSelection;
       try {
-        resolved = resolvePublicSelection(source, blocks, { dailyReportId: first.dailyReportId, anchor: first.anchor }, first.highlightText);
+        resolved = resolvePublicSelection(source, blocks, { dailyReportId: view.dailyReportId, anchor: view.anchor }, view.highlightText);
       } catch {
         return;
       }
@@ -104,18 +122,43 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes }: Public
         .filter(rect => rect.width > 0 && rect.height > 0)
         .map(rect => ({ top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height }));
       if (rects.length === 0) return;
-      const last = rects[rects.length - 1];
+      const block = found.block ?? container;
+      const key = block instanceof Element ? (block.getAttribute("data-report-pointer") ?? `block-${grouped.size}`) : `block-${grouped.size}`;
+      const bucket = grouped.get(key);
+      const entry: Entry = { view, resolved, rects, span: found.range.toString().length };
+      if (bucket) bucket.entries.push(entry);
+      else grouped.set(key, { block: block instanceof Element ? block : container, entries: [entry] });
+    });
+    const next: MarkGroup[] = [];
+    grouped.forEach((bucket, key) => {
+      const { block, entries } = bucket;
+      if (entries.length === 0) return;
+      const ordered = [...entries].sort((a, b) => b.span - a.span);
+      const blockRect = block.getBoundingClientRect();
+      let badge = { top: blockRect.bottom - base.top - 16, left: blockRect.right - base.left + 4 };
+      try {
+        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        let last: Text | null = null;
+        while (node) { if ((node.textContent ?? "").trim()) last = node as Text; node = walker.nextNode(); }
+        if (last) {
+          const end = document.createRange();
+          end.setStart(last, Math.max(0, (last.textContent ?? "").length - 1));
+          end.setEnd(last, (last.textContent ?? "").length);
+          const rects = Array.from(end.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+          const rect = rects[rects.length - 1];
+          if (rect) badge = { top: rect.bottom - base.top - 16, left: Math.min(rect.right - base.left + 4, base.width - 24) };
+        }
+      } catch { /* keep the paragraph-end fallback */ }
       next.push({
         key,
-        ids: list.map((view) => view.externalNoteId),
-        count: list.length,
-        color: markColor(first.color),
-        label: first.highlightText.replace(/\s+/g, " ").slice(0, 40),
-        rects,
-        badge: { top: last.top + 1, left: Math.min(last.left + last.width + 6, base.width - 26) },
-        anchor: first.anchor,
-        dailyReportId: first.dailyReportId,
-        highlightText: first.highlightText,
+        ids: entries.map(entry => entry.view.externalNoteId),
+        count: entries.length,
+        color: markColor(ordered[0].view.color),
+        badge,
+        entries: ordered.map(entry => ({ color: opaqueWash(markColor(entry.view.color), surface), rects: entry.rects })),
+        label: entries[0].view.highlightText.replace(/\s+/g, " ").slice(0, 40),
+        reveal: entries[0].resolved,
       });
     });
     setMarks(next);
@@ -137,21 +180,19 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes }: Public
 
   function open(mark: MarkGroup) {
     if (container) {
-      try {
-        const resolved = resolvePublicSelection(source, blocks, { dailyReportId: mark.dailyReportId, anchor: mark.anchor }, mark.highlightText);
-        revealPublicSelection(container, resolved, blocks);
-      } catch { /* the marker stays useful even if the DOM changed */ }
+      try { revealPublicSelection(container, mark.reveal, blocks); } catch { /* the marker stays useful even if the DOM changed */ }
     }
     onOpenNotes?.(mark.ids);
   }
 
   return <div className="public-notes-marks" ref={layer} data-selection-ignore="true">
     {marks.map(mark => <Fragment key={mark.key}>
-      {mark.rects.map((rect, index) => <span key={`${mark.key}-${index}`} className="public-notes-highlight" aria-hidden="true"
-        style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: rgba(mark.color, 0.22) }} />)}
+      {mark.entries.map((entry, entryIndex) => entry.rects.map((rect, index) => <span key={`${mark.key}-${entryIndex}-${index}`}
+        className="public-notes-highlight" aria-hidden="true"
+        style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: entry.color }} />))}
       <button type="button" className={`public-notes-mark${mark.count > 1 ? " public-notes-mark--stacked" : ""}`}
-        title={mark.count > 1 ? `打开该段落的 ${mark.count} 条笔记` : `打开笔记：${mark.label}`}
-        aria-label={mark.count > 1 ? `打开该段落的 ${mark.count} 条笔记` : `打开笔记：${mark.label}`}
+        title={`打开该段落的 ${mark.count} 条笔记`}
+        aria-label={`打开该段落的 ${mark.count} 条笔记`}
         style={{ top: mark.badge.top, left: mark.badge.left, backgroundColor: mark.color }}
         onClick={() => open(mark)}>{mark.count > 1 ? mark.count : "✎"}</button>
     </Fragment>)}
