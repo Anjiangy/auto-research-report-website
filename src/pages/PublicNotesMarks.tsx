@@ -185,16 +185,20 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes }: Public
     onOpenNotes?.(mark.ids);
   }
 
-  return <div className="public-notes-marks" ref={layer} data-selection-ignore="true">
-    {marks.map(mark => <Fragment key={mark.key}>
-      {mark.entries.map((entry, entryIndex) => entry.rects.map((rect, index) => <span key={`${mark.key}-${entryIndex}-${index}`}
-        className="public-notes-highlight" aria-hidden="true"
-        style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: entry.color }} />))}
-      <button type="button" className={`public-notes-mark${mark.count > 1 ? " public-notes-mark--stacked" : ""}`}
+  return <>
+    <div className="public-notes-marks" ref={layer} data-selection-ignore="true" aria-hidden="true">
+      {marks.map(mark => mark.entries.map((entry, entryIndex) => entry.rects.map((rect, index) => <span
+        key={`${mark.key}-${entryIndex}-${index}`}
+        className="public-notes-highlight"
+        style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, backgroundColor: entry.color }} />)))}
+    </div>
+    <div className="public-notes-badges" data-selection-ignore="true">
+      {marks.map(mark => <button key={mark.key} type="button"
+        className={`public-notes-mark${mark.count > 1 ? " public-notes-mark--stacked" : ""}`}
         title={`打开该段落的 ${mark.count} 条笔记`}
         aria-label={`打开该段落的 ${mark.count} 条笔记`}
         style={{ top: mark.badge.top, left: mark.badge.left, backgroundColor: mark.color }}
-        onClick={() => open(mark)}>{mark.count > 1 ? mark.count : "✎"}</button>
-    </Fragment>)}
-  </div>;
+        onClick={() => open(mark)}>{mark.count > 1 ? mark.count : "✎"}</button>)}
+    </div>
+  </>;
 }

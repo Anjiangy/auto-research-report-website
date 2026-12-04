@@ -1,8 +1,21 @@
 .public-notes-marks {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: -1;
   pointer-events: none;
+}
+
+.public-notes-badges {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.reader-v3,
+.survey-page {
+  position: relative;
+  isolation: isolate;
 }
 
 .public-notes-highlight {
