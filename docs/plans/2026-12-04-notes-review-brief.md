@@ -1,7 +1,7 @@
 # 公共笔记功能（issue #5）Review 交接单
 
 > 目的：让另一个工作区独立复核这次实现，重点找**正确性、契约、边界条件**上的问题，而不是重复我已经跑过的测试。
-> 生成时间：2026-12-04；实现分支：`feat/private-notes-public-selection` @ `f48fd3b`。
+> 生成时间：2026-12-04；实现分支：`feat/private-notes-public-selection` @ `8c68f62`（实现提交 `f48fd3b`，其后 `8c68f62` 只新增本文件）。
 
 ## 1. 背景
 
