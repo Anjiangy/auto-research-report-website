@@ -228,7 +228,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         type="button" aria-label="展开选文面板" aria-expanded={compactExpanded} aria-controls={panelId}
         style={triggerStyle}
         onClick={() => compactExpanded ? collapse() : setCompactExpanded(true)}>选文</button>}
-      {railWidth === null && notesOpen && toolsContent?.selection ? (
+      {notesOpen && toolsContent?.selection ? (
         <div className="public-selection-mini" role="toolbar" aria-label="选文操作" data-selection-ignore="true" style={miniStyle}>
           <button type="button" className="public-selection-mini-add" disabled={busy || !callbacks.current.onAddNote}
             title={state?.session ? undefined : "登录工作台后即可保存笔记"}
@@ -241,7 +241,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
           <button type="button" disabled={busy} onClick={() => void verify()}>核验原文</button>
           <button type="button" aria-label="复制原文定位链接" onClick={() => active && void copy(active.target)}>复制定位</button>
         </div>
-      ) : (
+      ) : null}
+      {!notesOpen && (
       <aside id={panelId} className="public-selection-tools" aria-label="原文选取" data-selection-ignore="true"
         data-open={panelOpen} aria-hidden={!panelOpen} inert={!panelOpen}
         style={railWidth === null ? compactPanelStyle : undefined}>
