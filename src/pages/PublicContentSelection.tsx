@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { codePointOffsetToUtf16Offset } from "./WorkbenchReportSelection";
 import { useWorkbenchSession } from "./WorkbenchSession";
@@ -62,6 +62,28 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   const [busy, setBusy] = useState(false);
   const [railWidth, setRailWidth] = useState<number | null>(null);
   const [compactExpanded, setCompactExpanded] = useState(false);
+  const [anchorBox, setAnchorBox] = useState<{ top: number; bottom: number; left: number; right: number } | null>(null);
+  const anchorRange = useRef<Range | null>(null);
+  const updateAnchor = useCallback(() => {
+    const container = root.current;
+    if (!container) return;
+    const selection = window.getSelection();
+    let range: Range | null = null;
+    if (selection && selection.rangeCount > 0) {
+      const candidate = selection.getRangeAt(0);
+      if (candidate && !candidate.collapsed && container.contains(candidate.commonAncestorContainer)) range = candidate.cloneRange();
+    }
+    if (!range) range = anchorRange.current;
+    if (!range) { setAnchorBox(null); return; }
+    anchorRange.current = range.cloneRange();
+    let rect: { top: number; bottom: number; left: number; right: number } | null = null;
+    try {
+      const measured = typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect() : null;
+      if (measured) rect = { top: measured.top, bottom: measured.bottom, left: measured.left, right: measured.right };
+    } catch { rect = null; }
+    if (!rect) { setAnchorBox(null); return; }
+    setAnchorBox(rect);
+  }, []);
   const panelId = useId();
   const compactTrigger = useRef<HTMLButtonElement>(null);
   const quote = useRef<HTMLQuoteElement>(null);
@@ -97,6 +119,15 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [enabled, identity]);
+  // Keep the compact trigger and panel next to the selected paragraph, and follow scrolling.
+  useEffect(() => {
+    if (!enabled || railWidth !== null || !active) return;
+    const frame = requestAnimationFrame(updateAnchor);
+    const follow = () => updateAnchor();
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("scroll", follow, true); window.removeEventListener("resize", follow); };
+  }, [enabled, railWidth, active, updateAnchor]);
   // Retain the last frame while fading out; version/session resets clear it immediately.
   useEffect(() => {
     if (toolsOpen) { setFadingContent({ selection: active, message, busy }); return; }
@@ -121,11 +152,12 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         const restored = resolvePublicSelection(source, blocks, { dailyReportId: identity, anchor });
         if (!root.current || !revealPublicSelection(root.current, restored, blocks)) throw new Error("原文暂不可见，请清除筛选或展开正文后重试");
         setSelected(restored); setMessage("已定位到该版本的原文");
+        requestAnimationFrame(updateAnchor);
         callbacks.current.onSelectionChange?.(restored);
       } catch (error) { setMessage(error instanceof Error ? error.message : "无法定位原文"); }
     });
     return () => cancelAnimationFrame(frame);
-  }, [identity, anchor, blocks, enabled]); // source identity includes its immutable version.
+  }, [identity, anchor, blocks, enabled, updateAnchor]); // source identity includes its immutable version.
 
   function dismiss() {
     generation.current++; api?.cancelPending(); setSelected(null); setMessage(""); setBusy(false);
@@ -145,6 +177,7 @@ export default function PublicContentSelection({ source, blocks, children, onSel
     try {
       const next = capturePublicSelection(root.current, source, blocks);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
+      updateAnchor();
       const selection = window.getSelection();
       setMessage(!next && selection && !selection.isCollapsed && root.current.contains(selection.anchorNode)
         ? "请在同一段支持选取的正文中选择文字" : "");
@@ -176,6 +209,22 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   }
   const login = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   const mirrorHref = login ? `${new URL(login).origin}/#/${source.kind === "daily" ? "reports" : "topics"}/${source.id}?version=${source.version}${source.kind === "topic" ? "&view=report" : ""}` : undefined;
+  const viewportWidth = typeof window === "undefined" ? 1440 : document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = typeof window === "undefined" ? 900 : window.innerHeight;
+  const triggerStyle = anchorBox ? (() => {
+    const width = 64, height = 30;
+    const left = Math.min(Math.max(anchorBox.right - width, 8), Math.max(8, viewportWidth - width - 8));
+    let top = anchorBox.bottom + 8;
+    if (top + height > viewportHeight - 8) top = Math.max(8, anchorBox.top - height - 8);
+    return { top, left, right: "auto" };
+  })() : undefined;
+  const compactPanelStyle = anchorBox ? (() => {
+    const width = Math.min(320, viewportWidth - 24);
+    const left = Math.min(Math.max(anchorBox.left, 8), Math.max(8, viewportWidth - width - 8));
+    let top = anchorBox.bottom + 8;
+    if (top + 240 > viewportHeight - 8) top = Math.max(80, anchorBox.top - 300);
+    return { top, left, width, right: "auto" };
+  })() : undefined;
   return <div className={`public-content-selection${enabled ? " public-content-selection--enabled" : ""}`} ref={root} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {
@@ -192,9 +241,11 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       style={railWidth === null ? undefined : { width: railWidth }}>
       {railWidth === null && toolsOpen && <button className="public-selection-trigger" ref={compactTrigger}
         type="button" aria-label="展开选文面板" aria-expanded={compactExpanded} aria-controls={panelId}
+        style={triggerStyle}
         onClick={() => compactExpanded ? collapse() : setCompactExpanded(true)}>选文</button>}
       <aside id={panelId} className="public-selection-tools" aria-label="原文选取" data-selection-ignore="true"
-        data-open={panelOpen} aria-hidden={!panelOpen} inert={!panelOpen}>
+        data-open={panelOpen} aria-hidden={!panelOpen} inert={!panelOpen}
+        style={railWidth === null ? compactPanelStyle : undefined}>
         {toolsContent?.selection && <blockquote ref={quote} tabIndex={0} aria-label="选取的原文">
           {toolsContent.selection.highlightText}
         </blockquote>}
