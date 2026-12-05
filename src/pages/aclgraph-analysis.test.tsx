@@ -259,7 +259,7 @@ describe("analysis summaries and deep-linked modal content", () => {
         expect(html).not.toContain(escaped(card.evidenceRefs[0].quoteExcerpt));
       }
     }
-    for (const heading of ["背景（痛点与场景）", "现有工作局限", "研究机会（Research Gap）"]) expect(html.split(`<h3>${heading}</h3>`)).toHaveLength(7);
+    for (const heading of ["背景（痛点与场景）", "现有工作局限", "研究机会（Research Gap）"]) expect(html.split(`>${heading}</h3>`)).toHaveLength(7);
     for (const label of ["全文精读", "CCF-A · OSDI", "arXiv 预印本", "主干已合入", "原生支持"]) expect(html).toContain(label);
     for (const modalOnly of ["role=\"dialog\"", "Key Idea", "Design 1", "Ascend 适用性依据", fixtureProblems[0].prs[0].problem]) expect(html).not.toContain(modalOnly);
   });

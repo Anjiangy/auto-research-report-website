@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import golden from "../../docs/contracts/public-content-selection/golden.json";
+import { FeedbackSubmission } from "./SelectionFeedback";
+import { encodePublicAnchor, sourceIdentity, type PublicSource, type PublicSelection } from "./public-content-source";
+import type { FeedbackPage } from "./content-feedback-types";
 import { WorkbenchApi } from "./workbench-api";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { WorkbenchAgentStreamClient } from "./workbench-agent-stream";
@@ -132,6 +137,58 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
   // This journey performs report reads, a note write, an SSE turn and a memory
   // read over real HTTP; allow resource-limited runners time for all assertions.
   }, 30000);
+  it("recovers a committed feedback response after refresh without posting again", async () => {
+    const source: PublicSource = { kind: "daily", id: golden.daily.day, version: golden.daily.sha256 };
+    const blockPointer = "/sections/0/blocks/1/paragraphs/0";
+    const selection: PublicSelection = { source, blockPointer, start: 1, end: 2, highlightText: "😀",
+      target: { dailyReportId: sourceIdentity(source), anchor: encodePublicAnchor(blockPointer, 1, 2) } };
+    const mount = () => render(<MemoryRouter><FeedbackSubmission api={api} owner={api.getSessionOwner()} selection={selection} /></MemoryRouter>);
+    const ownItems = () => api.feedback<FeedbackPage>("items");
+    const before = await ownItems();
+    let loseResponse = true;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await jar.fetch(input, init);
+      if (loseResponse && init?.method === "POST" && String(input).endsWith("/feedback/v1/items")) {
+        expect(response.status).toBe(201);
+        await response.arrayBuffer();
+        loseResponse = false;
+        throw new TypeError("test transport dropped the committed response");
+      }
+      return response;
+    });
+    const first = mount();
+    fireEvent.change(await screen.findByLabelText("补充说明"), {target: {value: "private feedback text"}});
+    fireEvent.click(screen.getByRole("button", {name: "提交反馈"}));
+    await screen.findByRole("button", {name: "核对回执"});
+    first.unmount();
+    const keys = Object.keys(sessionStorage);
+    expect(keys).toHaveLength(1);
+    try {
+      expect(JSON.stringify(sessionStorage)).not.toMatch(/private feedback text|😀/);
+      const second = mount();
+      const link = await screen.findByRole("link", {name: "查看我的反馈"});
+      const page = await ownItems();
+      expect(page.total).toBe(before.total + 1);
+      expect(link.getAttribute("href")).toBe("/feedback?id=" + page.items[0].id);
+      expect(jar.requests(/^\/api\/feedback\/v1\/items$/, "POST")).toHaveLength(1);
+      expect(jar.requests(/^\/api\/feedback\/v1\/receipt$/, "GET")).toHaveLength(1);
+      second.unmount();
+      await login(v4, "owner-b");
+      const other = mount();
+      expect(await screen.findByRole("button", {name: "提交反馈"})).toBeTruthy();
+      expect(screen.queryByRole("link", {name: "查看我的反馈"})).toBeNull();
+      expect((await ownItems()).items.some(item => item.id === page.items[0].id)).toBe(false);
+      other.unmount();
+      await login();
+      mount();
+      fireEvent.click(await screen.findByRole("button", {name: "再次评价这段内容"}));
+      fireEvent.click(screen.getByRole("button", {name: "提交反馈"}));
+      await screen.findByRole("link", {name: "查看我的反馈"});
+      expect((await ownItems()).total).toBe(before.total + 2);
+    } finally {
+      sessionStorage.removeItem(keys[0]);
+    }
+  });
   it("performs real Notes CRUD, code-point selectors, optimistic versions and 409 conflicts", async () => {
     const { notes } = clients(); const event = noteEvent();
     const created = await notes.upsertItem(event, { idempotencyKey: crypto.randomUUID() }); expect(created.status).toBe("applied");

@@ -336,6 +336,7 @@ class WorkbenchConfig:
     answer_llm: AnswerLLMConfig = field(default_factory=AnswerLLMConfig)
     notes: NotesConfig = field(default_factory=NotesConfig)
     cold_retention: ColdRetentionConfig = field(default_factory=ColdRetentionConfig)
+    feedback_reviewer_ids: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if type(self.research_strict_artifact_verification) is not bool:
@@ -488,6 +489,11 @@ class WorkbenchConfig:
             ),
             origin=env.get("WORKBENCH_ORIGIN", ""),
             engine=EngineConfig.from_env(env),
+            feedback_reviewer_ids=frozenset(
+                uid.strip()
+                for uid in env.get("WORKBENCH_FEEDBACK_REVIEWER_IDS", "").split(",")
+                if uid.strip()
+            ),
             data_dir=env.get("WORKBENCH_DATA_DIR", ""),
             web_dir=env.get("WORKBENCH_WEB_DIR") or None,
             reports_dir=env.get("WORKBENCH_REPORTS_DIR") or None,

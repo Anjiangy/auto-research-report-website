@@ -1,5 +1,7 @@
 # 社区研报网站
 
+本仓库用于 WMASTER123 的公开内容反馈开发，起点为 KazzeMaru 网站代码。查看[反馈开发计划与进展](docs/contracts/content-feedback/PLAN.md)和[接口与联调说明](docs/contracts/content-feedback/README.md)。
+
 主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究查询请使用此入口。
 
 [GitHub Pages 公开档案镜像](https://lab.sage.org.ai/auto-research-report-website/)继续保留，用于公开内容浏览。

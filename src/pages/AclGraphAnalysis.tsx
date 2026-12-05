@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AnalysisSelection, type AnalysisTopic } from "./AnalysisSelection";
+import { analysisPointer, graphSections } from "./analysis-text";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -98,6 +100,7 @@ export type AnalysisCopy = {
 
 export default function AclGraphAnalysis({
   problems = ACLGRAPH_PROBLEMS,
+  topic,
   heading = "以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR",
   eyebrow = "PROBLEM-DRIVEN RESEARCH GAP ANALYSIS",
   testId = "aclgraph-analysis",
@@ -109,6 +112,7 @@ export default function AclGraphAnalysis({
   renderProgressLinks,
 }: {
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
+  topic?: AnalysisTopic;
   problemLabels?: Partial<ProblemLabels>;
   globalScopeLabel?: string;
   renderProblemFooter?: (problem: AclGraphProblem) => ReactNode;
@@ -130,6 +134,7 @@ export default function AclGraphAnalysis({
   const [navScope, setNavScope] = useState<AclGraphModalNavScope>("problem");
   const [activeProblemId, setActiveProblemId] = useState(() => problems.find(problem => problem.id === query.get("problem"))?.id ?? problems[0]?.id);
   const jumpFrame = useRef<number | undefined>(undefined);
+  const sections = useMemo(() => topic ? graphSections(problems, topic === "inference-diagnosis") : [], [problems, topic]);
   const stats = getAclGraphAnalysisStats(problems);
   const filteredProblems = filterAclGraphProblems(problems, kindFilter, keyword);
   const cardParam = query.get("card");
@@ -190,7 +195,13 @@ export default function AclGraphAnalysis({
     setKeyword("");
   }
 
-  return <div className="acl-analysis" data-testid={testId}>
+  // Dedicated archives exist only for explicitly identified analysis topics.
+  // Other callers use the public page archive for their own route.
+  function pointerFor(problem: AclGraphProblem, group?: number, paragraph?: number) {
+    return topic ? analysisPointer(problems.indexOf(problem), group, paragraph) : undefined;
+  }
+
+  const content = <div className="acl-analysis" data-testid={testId}>
     <header className="acl-analysis-overview">
       {copy.eyebrow !== "" && <p className="acl-analysis-eyebrow">{copy.eyebrow ?? eyebrow}</p>}
       <h2>{copy.title ?? heading}</h2>
@@ -240,31 +251,34 @@ export default function AclGraphAnalysis({
             <span className="acl-badge acl-tone-orange">{problem.priorityBadge}</span>
             <span className="acl-problem-count">{problem.papers.length} 篇论文 · {problem.prs.length} 条 PR</span>
           </div>
-          <h2 id={`acl-problem-heading-${problem.id}`} className="acl-problem-heading">{problem.title}</h2>
+          <h2 id={`acl-problem-heading-${problem.id}`} className="acl-problem-heading" data-report-pointer={pointerFor(problem)}>{problem.title}</h2>
         </header>
 
         <div className="acl-gap-panel">
           <div className="acl-gap-grid">
             <div className="acl-gap-step acl-gap-background">
               {copy.showStepTags !== false && <span className="acl-gap-step-tag">01</span>}
-              <h3>{labels.background}</h3><p>{problem.gap.background}</p>
+              <h3 data-report-pointer={pointerFor(problem, 0)}>{labels.background}</h3>
+              <p data-report-pointer={pointerFor(problem, 0, 0)}>{problem.gap.background}</p>
             </div>
             <div className="acl-gap-step acl-gap-limits">
               {copy.showStepTags !== false && <span className="acl-gap-step-tag">02</span>}
-              <h3>{labels.progress}</h3><p>{problem.gap.existingLimitations}</p>
+              <h3 data-report-pointer={pointerFor(problem, 1)}>{labels.progress}</h3>
+              <p data-report-pointer={pointerFor(problem, 1, 0)}>{problem.gap.existingLimitations}</p>
               {renderProgressLinks?.(problem)}
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
               {copy.showStepTags !== false && <span className="acl-gap-step-tag">03</span>}
-              <h3>{labels.opportunity}</h3><p>{problem.gap.researchOpportunity}</p>
+              <h3 data-report-pointer={pointerFor(problem, 2)}>{labels.opportunity}</h3>
+              <p data-report-pointer={pointerFor(problem, 2, 0)}>{problem.gap.researchOpportunity}</p>
             </div>
           </div>
-          {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}
+          {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong data-report-pointer={pointerFor(problem, 3)}>关键判断</strong><p data-report-pointer={pointerFor(problem, 3, 0)}>{problem.gap.keyTakeaway}</p></div>}
           {renderRelatedEvidence?.(problem)}
         </div>
 
         {renderProblemFooter?.(problem)}
-        <div className="acl-cards-block">
+        <div className="acl-cards-block" data-selection-barrier>
           {papers.length > 0 && <div className="acl-card-group">
             <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-paper-dot" />{labels.papers} · {papers.length} 篇</h3>
             <div className="acl-card-grid">{papers.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} />)}</div>
@@ -289,4 +303,5 @@ export default function AclGraphAnalysis({
       onClose={closeCard}
     />}
   </div>;
+  return topic ? <AnalysisSelection topic={topic} sections={sections}>{content}</AnalysisSelection> : content;
 }

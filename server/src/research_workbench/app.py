@@ -39,6 +39,8 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .config import WorkbenchConfig, authentication_config
+from .feedback_api import build_feedback_router
+from .feedback_store import FeedbackStore
 from .public_content_source import PublicSourceResolver
 from .report_release import LiveReportsManager
 from .runtime import InstanceLock
@@ -451,6 +453,11 @@ def create_app(
                     notes_router.service.public_source_resolver = PublicSourceResolver(
                         static, live_manager=lambda: live_reports
                     )
+                    feedback_router = build_feedback_router(
+                        FeedbackStore(config.data_dir, config.revocation_dir),
+                        notes_router.service.public_source_resolver,
+                        config.feedback_reviewer_ids,
+                    )
                     outbox = AgentOutboxWorker(
                         control_store,
                         kb_store,
@@ -463,7 +470,7 @@ def create_app(
                     application.state.agent_runtime = runtime_router.service
                     application.state.agent_skills = skills_bridge
                     application.state.agent_outbox_worker = outbox
-                    for router in (skills_router, runtime_router, notes_router):
+                    for router in (skills_router, runtime_router, notes_router, feedback_router):
                         application.include_router(router)
                     outbox_task = asyncio.create_task(
                         _agent_outbox_loop(config, outbox, agent_outbox_poll_interval)
@@ -729,7 +736,7 @@ def create_app(
                 request.method not in {"GET", "HEAD", "OPTIONS"}
                 and (
                     path.startswith(("/api/research/", "/api/admin/"))
-                    or (v4 and path.startswith("/api/agent/"))
+                    or (v4 and path.startswith(("/api/agent/", "/api/feedback/")))
                 )
             )
             or (

@@ -76,6 +76,27 @@ def test_shared_positions(row):
     assert result["highlightText"] == row["exact"]
 
 
+@pytest.mark.parametrize("row", GOLDEN["ranges"])
+def test_multi_paragraph_ranges(row):
+    first, last = quote(row["first"], safe=""), quote(row["last"], safe="")
+
+    def resolve(a, start, b, end, exact=None):
+        anchor = f"pub-sel:v2?ptr={a}&s={start}&to={b}&e={end}"
+        return resolve_document(identity(row["kind"]), anchor, GOLDEN[row["kind"]], exact)
+
+    snapshot = resolve(first, row["start"], last, row["end"], row["exact"])
+    assert snapshot["endBlockPointer"] == row["last"]
+    assert snapshot["highlightText"] == row["exact"]
+    for a, start, b, end, exact in [
+        (last, 0, first, 1, None),
+        (first, 999, last, 1, None),
+        (first, 0, last, 999, None),
+        (first, row["start"], last, row["end"], "省略中间段"),
+    ]:
+        with pytest.raises(SourceResolutionError):
+            resolve(a, start, b, end, exact)
+
+
 @pytest.mark.parametrize(
     "suffix", ["&pre=secret", "&suf=secret", "&exact=secret", "&s=2", "&unknown=1", "\n"]
 )
@@ -109,6 +130,36 @@ def sealed(tmp_path):
         "anchor": anchor("/sections/0/blocks/1/paragraphs/0", 1, 2),
     }
     return PublicSourceResolver(static), target, file, static
+
+
+@pytest.mark.parametrize(
+    "artifact",
+    sorted((Path(__file__).resolve().parents[2] / "public/analysis-text").glob("*/*.json")),
+    ids=lambda artifact: artifact.parent.name + "-" + artifact.stem[:8],
+)
+def test_published_analysis_uses_website_snapshot_even_with_live_reports(tmp_path, artifact):
+    topic = artifact.parent.name
+    version = artifact.stem
+    path = f"analysis-text/{topic}/{version}.json"
+    raw = artifact.read_bytes()
+    quote = json.loads(raw)["sections"][0]["groups"][2]["paragraphs"][0][:12]
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    metadata = {"sha256": version, "size": len(raw)}
+    static = SimpleNamespace(directory=tmp_path, files={path: metadata})
+    resolver = PublicSourceResolver(static, live_manager=lambda: pytest.fail("expected website"))
+    target = {
+        "dailyReportId": f"topic:{topic}@{version}",
+        "anchor": anchor("/analysis/0/2/0", 0, 12),
+    }
+    assert resolver.resolve(target, quote)["highlightText"] == quote
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(target, "另一段原文")
+    file.write_bytes(raw + b" ")
+    metadata.update(size=len(raw) + 1, sha256=hashlib.sha256(raw + b" ").hexdigest())
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(target, quote)
 
 
 def test_sealed_artifact_and_tampering(sealed):
@@ -242,6 +293,125 @@ def test_origin_csrf_and_viewer_still_apply(public_api):
         == 403
     )
     assert api.request("GET", "/api/notes/v1/public-source", params=target).status_code == 200
+
+
+def test_public_page_media_and_table_context_are_pinned_to_sealed_bytes(tmp_path):
+    pixels = b"archived graphic"
+    image_hash = hashlib.sha256(pixels).hexdigest()
+    document = {
+        "page": "home",
+        "title": "首页",
+        "route": "/",
+        "blocks": [
+            {"text": "统计图", "context": "趋势", "media": image_hash},
+            {"text": "80", "context": "吞吐 · GPU · 速率"},
+        ],
+    }
+    raw = json.dumps(document, ensure_ascii=False).encode()
+    version = hashlib.sha256(raw).hexdigest()
+    path = f"feedback-pages/documents/{version}.json"
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    metadata = {"size": len(raw), "sha256": version}
+    image_path = f"feedback-pages/media/{image_hash}.png"
+    image = tmp_path / image_path
+    image.parent.mkdir(parents=True)
+    image.write_bytes(pixels)
+    files = {path: metadata, image_path: {"sha256": image_hash, "size": len(pixels)}}
+    resolver = PublicSourceResolver(SimpleNamespace(directory=tmp_path, files=files))
+    target = {"dailyReportId": f"page:home@{version}", "anchor": anchor("/blocks/0", 0, 3)}
+    result = resolver.resolve(target, "统计图")
+    assert (result["media"], result["pageTitle"]) == (image_hash, "首页")
+    result = resolver.resolve({**target, "anchor": anchor("/blocks/1", 0, 2)}, "80")
+    assert result["context"] == "吞吐 · GPU · 速率"
+    assert "media" not in result
+    image.write_bytes(b"X" * len(pixels))
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(target)
+    image.write_bytes(pixels)
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(target, "另一图")
+    with pytest.raises(SourceResolutionError, match="version_mismatch"):
+        resolver.resolve({**target, "dailyReportId": f"page:topics@{version}"})
+    file.write_bytes(raw + b" ")
+    metadata.update(size=len(raw) + 1, sha256=hashlib.sha256(raw + b" ").hexdigest())
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(target)
+
+
+def test_edited_page_resolves_each_quote_only_in_its_published_version(tmp_path):
+    folder = tmp_path / "feedback-pages" / "documents"
+    folder.mkdir(parents=True)
+    files = {}
+    targets = []
+    route = "/topics/feedback-acceptance"
+    for text in ("首版结论", "修订结论"):
+        document = {
+            "page": "topics-feedback-acceptance",
+            "route": route,
+            "title": "专题",
+            "blocks": [{"text": text, "context": "专题"}],
+        }
+        raw = json.dumps(document, ensure_ascii=False).encode()
+        version = hashlib.sha256(raw).hexdigest()
+        path = folder / f"{version}.json"
+        path.write_bytes(raw)
+        files[path.relative_to(tmp_path).as_posix()] = {"sha256": version, "size": len(raw)}
+        (folder.parent / "index.json").write_text(json.dumps({route: version}), encoding="utf-8")
+        targets.append(
+            {
+                "dailyReportId": f"page:topics-feedback-acceptance@{version}",
+                "anchor": anchor("/blocks/0", 0, 4),
+            }
+        )
+
+    resolver = PublicSourceResolver(SimpleNamespace(directory=tmp_path, files=files))
+    for target, excerpt in zip(targets, ("首版结论", "修订结论"), strict=True):
+        assert resolver.resolve(target, excerpt)["highlightText"] == excerpt
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(targets[0], "修订结论")
+
+
+@pytest.mark.parametrize(
+    ("route", "eligible"),
+    [
+        ("/topics/demo?view=analysis", True),
+        ("/reports/2026-10-23", True),
+        ("/", False),
+        ("/topics", False),
+        ("/contributors", False),
+        ("/group-mods/demo", False),
+    ],
+)
+def test_generation_material_requires_a_report_view_and_text(tmp_path, route, eligible):
+    key = route.split("?")[0].strip("/").replace("/", "-") or "home"
+    doc = {
+        "page": key,
+        "route": route,
+        "title": "标题",
+        "blocks": [
+            {"text": "正文", "context": "段落"},
+            {"text": "图", "context": "图注", "fingerprint": "abc"},
+        ],
+    }
+    raw = json.dumps(doc).encode()
+    version = hashlib.sha256(raw).hexdigest()
+    path = f"feedback-pages/documents/{version}.json"
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    resolver = PublicSourceResolver(
+        SimpleNamespace(directory=tmp_path, files={path: {"size": len(raw), "sha256": version}})
+    )
+    target = {"dailyReportId": f"page:{key}@{version}", "anchor": anchor("/blocks/0", 0, 2)}
+    if eligible:
+        assert resolver.resolve(target, "正文", for_generation=True)["highlightText"] == "正文"
+    else:
+        with pytest.raises(SourceResolutionError, match="not_report_body"):
+            resolver.resolve(target, for_generation=True)
+    with pytest.raises(SourceResolutionError, match="not_report_body"):
+        resolver.resolve({**target, "anchor": anchor("/blocks/1", 0, 1)}, for_generation=True)
 
 
 def test_composed_app_keeps_public_resolver_and_phase2d_services(worlds, sealed, monkeypatch):

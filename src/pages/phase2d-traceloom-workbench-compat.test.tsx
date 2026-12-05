@@ -246,9 +246,9 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
     expect(bundle.payload.mods.find(item => item.id === "mod:vllm-hust:traceloom"))
       .toMatchObject({ displayName: "TraceLoom 推理时间线分析", componentId: "traceloom" });
   });
-  it("shares all five private API proxies between dev and preview", () => {
+  it("shares all private API proxies between dev and preview", () => {
     const prefixes = JSON.parse(viteConfig.match(/Object\.fromEntries\((\[[^\]]+\])/s)![1]);
-    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/notes", "/auth", "/api/session"]);
+    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/auth", "/api/session"]);
     expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: true \}\]\)/);
     for (const server of ["server", "preview"]) expect(viteConfig).toMatch(new RegExp(`${server}: \\{[^}]*proxy: researchProxy`));
   });
