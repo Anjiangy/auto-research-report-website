@@ -102,6 +102,8 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
                     refs, retained = message_sources(service, owner, session_id, db, message)
                 except AgentRuntimeError:
                     continue
+                if refs & getattr(state, "memory_replacements", set()):
+                    continue
                 entries.append(
                     (
                         dict(role=message["role"], content=message["body"]),

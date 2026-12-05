@@ -512,6 +512,19 @@ describe("compact generation and research tools", () => {
     expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
     expect(screen.getByRole("button", { name: "展开工作区" })).toBeTruthy();
   });
+  it("keeps a late detail refresh outside filtered conversation results", async () => {
+    show(); await screen.findByText("第二份报告问题");
+    let resolveDetail!: (response: Response) => void;
+    hook = path => path === "/api/research/studies/s1" ? new Promise(resolve => { resolveDetail = resolve; }) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索本人对话与项目" }), { target: { value: "研究乙" } });
+    await waitFor(() => expect(screen.queryByRole("group", { name: "对话 研究甲" })).toBeNull());
+    await act(async () => { resolveDetail(json(summarize(studies[0]))); });
+    await screen.findByText("第二份报告问题");
+    expect(screen.queryByRole("group", { name: "对话 研究甲" })).toBeNull();
+    expect(screen.getByRole("group", { name: "对话 研究乙" })).toBeTruthy();
+  });
   it("opens quota details without submitting or changing the draft and preserves validation", async () => {
     show(); await screen.findByText("第二份报告问题");
     const form = screen.getByLabelText("报告内容").closest<HTMLElement>(".wb-compose-area")!;

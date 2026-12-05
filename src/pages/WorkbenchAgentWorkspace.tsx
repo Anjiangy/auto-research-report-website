@@ -88,7 +88,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [defaultReaderOpen, setDefaultReaderOpen] = useState(() => window.innerWidth >= 1440);
   const readerRef = useRef<HTMLElement>(null);
   const splitRef = useRef<HTMLDivElement>(null), textareaRef = useRef<HTMLTextAreaElement>(null);
-  const sidebarRef = useRef<HTMLElement>(null), memoryDrawerRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null), memoryDrawerRef = useRef<HTMLDivElement>(null), memoryBackdropRef = useRef<HTMLButtonElement>(null);
+  const memoryReturnFocusRef = useRef<HTMLElement | null>(null);
   const sidebarWidth = useAgentSidebarWidth(), readerWidth = useAgentReaderWidth();
   useEffect(() => {
     const resize = () => { setViewportWidth(window.innerWidth); if (window.innerWidth >= 1024) dispatch({ type: "PATCH", patch: { drawerOpen: false } }); };
@@ -192,6 +193,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }, signal, write);
   }, [contextRequest, dispatch]);
   const memoryApi = useMemo<MemoryClientLike>(() => ({
+    getMemory: rawMemoryApi.getMemory ? (id, signal) => memoryAction(id, next => rawMemoryApi.getMemory!(id, next), signal) : undefined,
     listMemories: (params, signal) => contextRequest(next => rawMemoryApi.listMemories(params, next), signal),
     confirmMemory: (id, signal) => memoryAction(id, next => rawMemoryApi.confirmMemory(id, next), signal, true),
     editMemory: (id, input, signal) => memoryAction(id, next => rawMemoryApi.editMemory(id, input, next), signal, true),
@@ -621,25 +623,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             }
           }
           if (event.event === "tool.called" && event.payload.tool === "research_query" && event.payload.status === "pending_confirmation") void refreshResearch(event.payload.callId);
-          if (event.event === "memory.proposed" || (event.event === "memory.updated" && event.payload.operation !== "retracted"
-            && (event.payload.operation === "created" || !current.current.activeTurn?.memoryProposals.find(item => item.memoryId === event.payload.memoryId)?.body))) {
-            // Proposals omit the optimistic concurrency version. Read it from
-            // the server before offering edit+confirm; never invent a version.
-            const proposalId = event.event === "memory.proposed" ? event.payload.proposalId : event.payload.memoryId;
-            const hydrationEpoch = memoryHydrationEpochRef.current.get(proposalId) || 0;
-            const hydrateCurrent = () => valid() && !deadMemoryIdsRef.current.has(proposalId)
-              && hydrationEpoch === (memoryHydrationEpochRef.current.get(proposalId) || 0);
-            void (async () => {
-              for (let offset = 0; hydrateCurrent();) {
-                const page = await memoryApi.listMemories({ studyId: current.current.activeProjectId || undefined, limit: 100, offset });
-                if (!hydrateCurrent()) return;
-                const memory = page.items.find(item => item.memoryId === proposalId && item.sessionId === turn.sessionId);
-                if (memory) { memoryChanged(memory); return; }
-                if (!page.hasMore || !page.items.length) return;
-                offset += page.items.length;
-              }
-            })().catch(() => { /* The knowledge drawer can retry the version read. */ });
-          }
+          if (event.event === "memory.updated" && current.current.memoryDrawerOpen) setMemoryRefresh(value => value + 1);
           if (event.event === "turn.completed") { void loadUsage(); void loadIndex(); }
         },
         onStateChange: streamState => { if (valid()) dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState }); }, onError,
@@ -869,11 +853,19 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       onEditAndConfirm: scrubbed ? undefined : (id, body, version) => mutate(id, () => memoryApi.editMemory(id, { body, version, confirm: true }), writable, version),
       onReject: scrubbed ? undefined : id => mutate(id, () => memoryApi.rejectMemory(id), accessible),
       onUndo: scrubbed ? undefined : id => mutate(id, () => memoryApi.undoMemory(id), accessible),
-      onOpenMemoryPanel: () => { if (contextCurrent()) dispatch({ type: "PATCH", patch: { memoryDrawerOpen: true } }); },
+      onOpenMemoryPanel: openMemoryDrawer,
     };
   }
+  function openMemoryDrawer() {
+    if (!contextCurrent()) return;
+    // Native inert blurs the opener during React's commit, before drawer effects run.
+    memoryReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dispatch({ type: "PATCH", patch: { memoryDrawerOpen: true, drawerOpen: false } });
+  }
+  const [memoryRefresh, setMemoryRefresh] = useState(0);
   const memoryPanelProps: WorkbenchMemoryPanelProps = {
-    hideWriteMode: true,
+    refreshKey: memoryRefresh,
+    hideWriteMode: true, backdropRef: memoryBackdropRef,
     projects: state.projects, sourceTitles: Object.fromEntries(state.sessions.map(item => [item.sessionId, item.title])),
     open: state.memoryDrawerOpen, disabled: !props.available, onClose: () => { if (contextCurrent()) dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } }); },
     memoryApi, sessionId: state.activeSessionId, studyId: state.activeProjectId, memoryMode: state.sessionDetail?.memoryMode ?? "confirm_first",
@@ -885,6 +877,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         sessions: current.current.sessions.map(item => item.sessionId === result.sessionId ? { ...item, ...result } : item) } });
     },
     onMemoryChanged: memoryChanged, onAuthLost: error => { if (renderedGeneration === generation.current && alive.current) authLostRef.current(error); },
+    onOpenEvidence: source => {
+      if (!contextCurrent() || !validId(source.studyId) || !validId(source.reportId) || !validSectionParam(source.nodeId)) return;
+      contextChange();
+      dispatch({ type: "SELECT_PROJECT", projectId: source.studyId });
+      dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } });
+      propsRef.current.onNavigate(researchPath(new URLSearchParams({ project: source.studyId, job: source.reportId, tab: "outline", section: source.nodeId }).toString()));
+    },
   };
   const reportJobId = state.reader.jobId;
   const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;
@@ -965,7 +964,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!element) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const targets = () => [...element.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]')]
-      .filter(item => !item.closest("[hidden]") && getComputedStyle(item).display !== "none");
+      .filter(item => !item.closest("[hidden], [inert]") && getComputedStyle(item).display !== "none"
+        && (item.checkVisibility?.({ visibilityProperty: true }) ?? true));
     (targets()[0] || element).focus();
     const keydown = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.preventDefault();
@@ -979,7 +979,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       else if (!event.shiftKey && (document.activeElement === last || !element.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
     };
     element.addEventListener("keydown", keydown);
-    return () => { element.removeEventListener("keydown", keydown); if (previous?.isConnected && !cleared.current) previous.focus(); };
+    return () => {
+      element.removeEventListener("keydown", keydown);
+      const returnTarget = state.memoryDrawerOpen
+        ? [memoryReturnFocusRef.current, readerDrawer ? readerRef.current : textareaRef.current]
+          .find(item => item?.isConnected && !item.closest("[inert], [hidden]"))
+        : previous;
+      if (returnTarget?.isConnected && !cleared.current) returnTarget.focus();
+    };
   }, [state.memoryDrawerOpen, state.drawerOpen, readerDrawer, dispatch]);
   if (state.authClearedNotice) return <section className="wb-agent-workspace"><p role="status">{state.authClearedNotice}</p></section>;
   const mobileTabs = <div className="wb-agent-mobile-tabs" aria-label="工作区面板">
@@ -1010,7 +1017,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         onRenameSession={renameSession}
         onDeleteSession={id => perform(async signal => { await request(next => agentApi.deleteSession(id, next), signal); if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId); dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } }); void loadIndex(); })}
         onProjectSettings={id => { if (id !== state.activeProjectId) selectProject(id); setSourcesOpen(true); }}
-        onMemory={() => dispatch({ type: "PATCH", patch: { memoryDrawerOpen: true, drawerOpen: false } })} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
+        onMemory={openMemoryDrawer} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     </aside>
     <WorkbenchWorkspaceResize width={sidebarWidth.width} onChange={sidebarWidth.change} label="调整左侧栏宽度" min={184} max={360} edge="left" unit="px" ariaControls="wb-agent-sidebar" />
     <div className="wb-agent-split" ref={splitRef} inert={state.drawerOpen || state.memoryDrawerOpen}>
@@ -1052,7 +1059,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       </section>
     </div>
     <button className="wb-agent-reader-backdrop" hidden={!readerDrawer} tabIndex={-1} aria-label="关闭报告抽屉" onClick={closeReader} />
-    <button className="wb-agent-memory-backdrop" hidden={!state.memoryDrawerOpen} tabIndex={-1} aria-label="关闭记忆抽屉" onClick={memoryPanelProps.onClose} />
+    <button ref={memoryBackdropRef} className="wb-agent-memory-backdrop" hidden={!state.memoryDrawerOpen} tabIndex={-1} aria-label="关闭记忆抽屉" onClick={memoryPanelProps.onClose} />
     <div className="wb-agent-memory-drawer" ref={memoryDrawerRef} hidden={!state.memoryDrawerOpen} tabIndex={-1}>
       {state.memoryDrawerOpen && (props.renderMemoryPanel ? props.renderMemoryPanel(memoryPanelProps) : <WorkbenchMemoryPanel {...memoryPanelProps} />)}
     </div>

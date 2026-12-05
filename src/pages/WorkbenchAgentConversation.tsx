@@ -5,7 +5,7 @@ import WorkbenchContentState from "./WorkbenchContentState";
 import type { MemberRole, ResearchCard, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { isTurnStreaming, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import WorkbenchAgentMessage from "./WorkbenchAgentMessage";
-import { AgentFailureCard, AgentMemoryProposalCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
+import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 
 export interface WorkbenchAgentConversationProps {
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
@@ -59,7 +59,6 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         </div>)}
         {!merged && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport}
           message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />}
-        {turn.memoryProposals.map(proposal => <AgentMemoryProposalCard key={proposal.proposalId} {...props.memoryProposalProps(proposal)} renderMemoryProposal={props.renderMemoryProposal} />)}
         {turn.terminalStatus && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
         {turn.failure && <AgentFailureCard failure={turn.failure} onRefresh={props.onRefresh} />}
       </div>}

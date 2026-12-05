@@ -595,6 +595,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                         cached_tokens=chunk.cached_tokens,
                         cost_nusd=chunk.cost_nusd,
                     )
+                    state.main_answer_reconciled = True
                     if not state.terminal:
                         await service.emit(
                             state,

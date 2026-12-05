@@ -129,7 +129,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(composer().value).toContain("嵌套证据"); await click("发送");
     await waitFor(() => expect(jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")[0]?.status).toBe(201), { timeout: 5000 });
     await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 5000 });
-    expect(await screen.findByRole("article", { name: "长期记忆提议" })).toBeTruthy();
+    expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
     const request = jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")[0];
     expect(JSON.parse(request.body!).references).toEqual([expect.objectContaining({ reportId: v4.reports[0], reportVersion: v4.reportVersions[v4.reports[0]], jsonPointer: NESTED_SECTION })]);
     await click("我的记忆"); const drawer = await screen.findByRole("dialog", { name: "我的记忆" }); expect(await within(drawer).findByText("live pending memory")).toBeTruthy();

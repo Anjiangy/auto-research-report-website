@@ -436,10 +436,17 @@ def create_app(
                     # Bridges are stateless: both use the same canonical private
                     # drafts. Runtime keyword arguments and callId match directly.
                     skills_bridge = ResearchSkillBridge(control_store, kb_store, store, clock=clock)
+                    from .agent_runtime.memory_extraction import create_client
+
+                    memory_client = create_client(config.answer_llm, config.memory_extraction)
+                    if memory_client is not None:
+                        owned_clients.append(memory_client)
                     runtime_router = build_agent_runtime_router(
                         **shared,
                         systemone_client=decision_client,
                         answer_generator=answer_generator,
+                        memory_config=config.memory_extraction,
+                        memory_client=memory_client,
                         tree_cache=tree_cache,
                         skill_registry=agent_skill_registry,
                         research_draft_creator=skills_bridge.create_draft,

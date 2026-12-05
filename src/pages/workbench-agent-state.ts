@@ -14,7 +14,7 @@ export const THINKING_PHASE_LABELS: Record<AgentThinkingPhase, string> = {
   synthesizing: "综合研究材料", verifying: "核对来源与结论", finalizing: "整理回答",
 };
 export const DEFAULT_PROJECT_SETTINGS: ProjectKnowledgeSettings = {
-  use_reports: true, use_notes: true, use_global_memory: false, use_public_daily: true,
+  use_reports: true, use_notes: true, use_global_memory: true, use_public_daily: true,
 };
 export const RESEARCH_DAYS: readonly ResearchDays[] = [7, 30, 90, 180, 365];
 export const SKILL_LABELS: Partial<Record<AgentSkillName, string>> = {
@@ -173,12 +173,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
         resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined } : call);
       break;
     }
-    case "memory.proposed": {
-      const payload = event.payload;
-      if (!turn.memoryProposals.some(item => item.proposalId === payload.proposalId)) turn.memoryProposals = [...turn.memoryProposals,
-        { ...payload, memoryId: payload.proposalId, state: "proposed" }];
-      break;
-    }
+    case "memory.proposed": break; // Legacy wire event: never retain proposal text.
     case "memory.updated": {
       const { memoryId, version, operation } = event.payload;
       const previous = turn.memoryProposals.find(item => item.memoryId === memoryId || item.proposalId === memoryId);

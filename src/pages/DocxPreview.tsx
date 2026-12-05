@@ -14,6 +14,7 @@ const ResearchQuery = lazy(() => import("./ResearchQuery"));
 const ContentFeedback = lazy(() => import("./ContentFeedback"));
 const PageContentFeedback = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PageContentFeedback})));
 const PinnedPublicPage = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PinnedPublicPage})));
+const WorkloadAnalysis = lazy(() => import("./WorkloadAnalysis"));
 const GroupMods = lazy(() => import("./GroupMods"));
 const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
 const AuthRegisterPage = lazy(() => import("./AuthRegisterPage"));
@@ -46,10 +47,11 @@ export default function DocxPreview() {
   const { pathname } = useLocation();
   const sourceRoute = /^\/feedback-source\/[a-z0-9-]+$/.test(pathname);
   const authRoute = pathname === "/login" || pathname === "/register";
+  const workloadRoute = !!useMatch("/workloads/:slug?");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
   const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
-  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute ? undefined : "catalog.json");
+  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json");
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -62,13 +64,17 @@ export default function DocxPreview() {
   const topics = useJson<TopicIndex>(topicRoute ? "topics.json" : undefined);
 
   return (
-    <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute}>
+    <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
       {sourceRoute ? <Suspense fallback={<p role="status">正在打开固定版本…</p>}><Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage/>}/></Routes></Suspense> : authRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开登录页面…</div>}>
           <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
         </Suspense>
       ) : feedbackRoute ? (
         <Suspense fallback={<p role="status">正在打开反馈…</p>}><ContentFeedback /></Suspense>
+      ) : workloadRoute ? (
+        <Suspense fallback={<div role="status">正在打开负载分析…</div>}>
+          <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>
+        </Suspense>
       ) : groupRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开组内 MOD…</div>}><Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes></Suspense>
       ) : pathname === "/contributors" ? (

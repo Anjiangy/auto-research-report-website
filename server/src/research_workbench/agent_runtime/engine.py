@@ -538,6 +538,8 @@ class SkillRuntime:
             session_id=context.session_id,
             db=db,
         )
+        if set(refs) & getattr(context.state, "memory_replacements", set()):
+            raise fail("stream_resume_unavailable")
         if retention == "user_summary":
             for ref in refs:
                 source = db.execute(
@@ -810,7 +812,13 @@ class SkillRuntime:
                             context.owner_user_id, context.session_id
                         )
                         digest.update(
-                            json_line((session["study_id"], self.settings(context))).encode()
+                            json_line(
+                                (
+                                    session["study_id"],
+                                    self.settings(context),
+                                    sorted(getattr(context.state, "memory_replacements", set())),
+                                )
+                            ).encode()
                         )
                         for row in db.execute(
                             "SELECT readable_until FROM kb_sources WHERE readable_until IS NOT NULL"
@@ -1652,6 +1660,9 @@ class AgentRuntimeService:
         research_store=None,
         systemone_client=None,
         answer_generator=None,
+        memory_config=None,
+        memory_client=None,
+        legacy_memory_proposals=False,
         skill_registry=None,
         auth_config=None,
         clock=time,
@@ -1672,6 +1683,11 @@ class AgentRuntimeService:
             auth_config,
         )
         self.research_draft_creator = research_draft_creator
+        from .memory_extraction import MemoryExtractionConfig
+
+        self.memory_config = memory_config or MemoryExtractionConfig()
+        self.memory_client = memory_client
+        self.legacy_memory_proposals = legacy_memory_proposals
         self.clock, self.states = clock, {}
         self.public_daily_provider = None
         self.circuit_breaker = CircuitBreaker(clock=clock)
@@ -1790,7 +1806,10 @@ class AgentRuntimeService:
         if private is None or private[0] not in TERMINAL_STATES:
             raise fail("idempotency_conflict")
         settlement = self.ledger.settle_turn_if_reconciled(
-            turn_id, error_code=meta.get("errorCode")
+            turn_id,
+            error_code=meta.get("errorCode"),
+            finalize_optional=True,
+            provably_unsent=getattr(self.states.get(turn_id), "memory_unsent_calls", ()),
         )
         if meta.get("completionPending"):
             with self.kb_store.transaction(owner) as db:
@@ -1838,6 +1857,14 @@ class AgentRuntimeService:
             state.fence = meta.get("fence", 0)
             state.disconnect_deadline = meta.get("disconnectDeadline")
             self.states[turn_id] = state
+            if meta.get("answerPersisted") and not state.terminal:
+                with self.kb_store.connection(owner) as db:
+                    message = db.execute(
+                        "SELECT source_refs_json FROM agent_messages WHERE message_id=?",
+                        (f"{turn_id}:assistant",),
+                    ).fetchone()
+                    state.source_ids.update(json.loads(message[0]))
+                self._complete_answer(state)
         elif turn["state"] in TERMINAL_STATES:
             state.terminal = True
             state.cancelled = turn["state"] == "cancelled"
@@ -1959,6 +1986,10 @@ class AgentRuntimeService:
 
     async def _execute(self, state):
         try:
+            if self.memory_config.enabled and not self.legacy_memory_proposals:
+                from ..agent_storage.memory_records import migrate_proposals
+
+                migrate_proposals(self.kb_store, state.owner_user_id, now=self.clock())
             await self.wait_connected(state)
             self.check_side_effects(state)
             # The control writer lock serializes claim/cancel across service instances.
@@ -2001,6 +2032,21 @@ class AgentRuntimeService:
             await self.emit(state, "thinking.delta", dict(phase="retrieving", status="started"))
             body = meta["request"]
             query = body["message"]
+            # A declared replacement must not consume the identity it will erase.
+            from .memory_policy import user_assertions
+
+            replacements = user_assertions(query, refs=(), independent=not body.get("references"))
+            state.memory_replacements = set()
+            with self.kb_store.connection(state.owner_user_id) as db:
+                for candidate in replacements.values():
+                    if candidate.replace:
+                        state.memory_replacements.update(
+                            "memory:" + row[0]
+                            for row in db.execute(
+                                "SELECT memory_id FROM agent_memory_meta WHERE scope='global' AND slot_key=? AND condition_key=? AND manual_lock=0",
+                                (candidate.slot, candidate.condition),
+                            )
+                        )
             tool = body.get("tool", "kb_decision_search")
             arguments = body.get("arguments", {"query": query})
             references = self.references.resolve(
@@ -2170,25 +2216,24 @@ class AgentRuntimeService:
                                 f"{state.turn_id}:assistant": sorted(state.retained_source_ids)
                             },
                         )
-                        self._memories(state, proposals)
+                        if self.legacy_memory_proposals:
+                            self._memories(state, proposals)
                         self.journal.update_metadata(
-                            state.owner_user_id,
-                            state.turn_id,
-                            errorCode=None,
-                            completionPending=True,
+                            state.owner_user_id, state.turn_id, answerPersisted=True
                         )
-                        # Memories and irreversible private completion share one
-                        # commit. The wire terminal follows control settlement;
-                        # recovery can finish it without re-executing anything.
-                        with self.kb_store.connection(state.owner_user_id) as db:
-                            db.execute(
-                                "UPDATE agent_turns SET state='completed',completed_at=? WHERE turn_id=?",
-                                (self.clock(), state.turn_id),
-                            )
-                        self._index_session(state)
-                state.terminal, state.allow_new_side_effects = True, False
-                self.finalize_completed_turn(state.owner_user_id, state.turn_id)
-                state.changed.set()
+            from .memory_extraction import extract
+
+            candidates = await extract(
+                self,
+                state,
+                query=query,
+                answer="".join(pieces),
+                evidence=evidence,
+                cited={c["resourceId"] for c in citations if "resourceId" in c},
+            )
+            async with state.lock:
+                if not state.terminal:
+                    self._complete_answer(state, candidates)
         except asyncio.CancelledError:
             if not state.terminal:
                 await self.cancel_turn(state.turn_id)
@@ -2200,6 +2245,56 @@ class AgentRuntimeService:
                 else:
                     async with state.lock:
                         await self._finish_locked(state, "failed", code)
+
+    def _complete_answer(self, state, candidates=()):
+        """The answer has its own commit. Optional writes cannot undo it."""
+        from ..agent_storage.memory_records import commit_auto_candidates, erase_memory
+
+        self.authorize_state(state)
+        self.verify_sources(state, state.source_ids)
+
+        def finish(batch):
+            with self.control_store.transaction() as control:
+                self.ledger.authorize(
+                    state.owner_user_id,
+                    state.authz_version,
+                    write=True,
+                    auth_session_hash=state.auth_session_hash,
+                    db=control,
+                )
+                with self.kb_store.transaction(state.owner_user_id) as db:
+                    self.verify_sources(state, state.source_ids, db=db)
+                    db.execute(
+                        "UPDATE agent_turns SET state='completed',completed_at=? WHERE turn_id=?",
+                        (self.clock(), state.turn_id),
+                    )
+                    superseded = commit_auto_candidates(self, state, batch) if batch else ()
+                    self._index_session(state)
+                    self.journal.update_metadata(
+                        state.owner_user_id, state.turn_id, errorCode=None, completionPending=True
+                    )
+                    # No further authorization reads after durable private denial facts.
+                    for identity in superseded:
+                        erase_memory(
+                            self.kb_store, db, state.owner_user_id, identity, now=self.clock()
+                        )
+
+        try:
+            if candidates:
+                from ..agent_storage.optional_work import bounded_work
+
+                with bounded_work(state.memory_deadline):
+                    finish(candidates)
+            else:
+                finish(())
+        except Exception:
+            if not candidates:
+                raise
+            # Retry only the local completion transaction, never the model call.
+            finish(())
+        state.terminal, state.allow_new_side_effects = True, False
+        self.finalize_completed_turn(state.owner_user_id, state.turn_id)
+        state.changed.set()
 
     def validate_citation(self, state, citation):
         if (
@@ -2327,6 +2422,8 @@ class AgentRuntimeService:
                 try:
                     sources, kept = message_sources(self, owner, state.session_id, db, row)
                 except AgentRuntimeError:
+                    continue
+                if sources & getattr(state, "memory_replacements", set()):
                     continue
                 visible.append(row)
                 refs.update(sources)
@@ -2466,6 +2563,16 @@ class AgentRuntimeService:
         await self._finish_locked(state, "cancelled", "cancelled")
 
     async def _finish_locked(self, state, status, error_code):
+        with self.kb_store.connection(state.owner_user_id) as db:
+            persisted = self.journal.metadata(db, state.turn_id).get("answerPersisted")
+        if persisted and error_code not in {"unauthenticated", "authz_stale", "forbidden"}:
+            # Explicit cancellation/disconnect only cancels the optional tail.
+            # Authorization/source revocation still denies completion and output.
+            try:
+                self._complete_answer(state)
+                return
+            except AgentRuntimeError:
+                pass
         # prepared is proof of no send; sent_unknown is never downgraded.
         with self.control_store.connection() as db:
             prepared = db.execute(

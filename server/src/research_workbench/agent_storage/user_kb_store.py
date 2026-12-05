@@ -218,7 +218,8 @@ CREATE TABLE agent_tool_calls (
 CREATE TABLE agent_memories (
  memory_id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES agent_sessions(session_id),body TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('proposed','committed','retracted')),version INTEGER NOT NULL DEFAULT 1 CHECK(version>=1),
- consent_version TEXT,source_refs_json TEXT NOT NULL DEFAULT '[]',created_at REAL NOT NULL,updated_at REAL NOT NULL,deleted_at REAL
+ consent_version TEXT,source_refs_json TEXT NOT NULL DEFAULT '[]',created_at REAL NOT NULL,updated_at REAL NOT NULL,deleted_at REAL,
+ write_policy TEXT NOT NULL DEFAULT 'legacy' CHECK(write_policy IN ('legacy','silent_auto_v2'))
 );
 CREATE TABLE kb_sources (
  source_key TEXT PRIMARY KEY,source_id TEXT NOT NULL,source_type TEXT NOT NULL,source_version TEXT NOT NULL DEFAULT '1' CHECK(length(source_version)>0),
@@ -288,6 +289,9 @@ def _execute_schema(db):
             statement = ""
     if statement.strip():
         raise ValueError("incomplete private schema")
+    from .memory_records import install_schema
+
+    install_schema(db)
 
 
 def _check_owner(db, owner):
@@ -703,6 +707,9 @@ class UserKBConnectionPool:
                     initialized = (
                         exists
                         and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='agent_memory_schema'"
+                        ).fetchone()
+                        and db.execute(
                             "SELECT count(*) FROM note_sync_cursors WHERE source_app IN (?,?,?)",
                             migrations,
                         ).fetchone()[0]
@@ -747,6 +754,9 @@ class UserKBConnectionPool:
                                 install_repair_tracking(db)
                                 install_expiry_tracking(db)
                                 install_export_sequence(db)
+                                from .memory_records import install_schema
+
+                                install_schema(db)
                                 db.commit()
                             except BaseException:
                                 db.rollback()
@@ -824,6 +834,10 @@ class UserKBConnectionPool:
                         opening = outer = True
                         break
                 remaining = deadline - monotonic()
+                from .optional_work import deadline as optional_deadline
+
+                if optional_deadline.get() is not None:
+                    remaining = 0
                 if remaining <= 0:
                     raise ConnectionPoolExhaustedError("all private connections are busy")
                 self._condition.wait(remaining)
@@ -845,7 +859,10 @@ class UserKBConnectionPool:
                 except BaseException:
                     invalid = True
                     raise
-            yield entry.connection
+            from .optional_work import bounded_sql
+
+            with bounded_sql(entry.connection):
+                yield entry.connection
         finally:
             with self._condition:
                 entry.in_use -= 1

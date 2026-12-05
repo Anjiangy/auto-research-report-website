@@ -25,17 +25,40 @@ from .cold_retention import PrivateJournalError
 from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, references, replay_projection
 from .writer_metrics import writer_transaction
 
+
+def _flock(fd, operation):
+    from .optional_work import checkpoint, deadline
+
+    if operation != fcntl.LOCK_UN and deadline.get() is not None:
+        checkpoint()
+        operation |= fcntl.LOCK_NB
+    return fcntl.flock(fd, operation)
+
+
 Pathish = str | os.PathLike[str]
-RevocationKind = Literal["report", "note", "memory", "session", "kb_node", "pat", "role_epoch"]
+RevocationKind = Literal[
+    "report", "note", "memory", "session", "kb_node", "pat", "role_epoch", "memory_suppression"
+]
 MemberRole = Literal["viewer", "researcher", "maintainer", "admin"]
 MemberStatus = Literal["active", "disabled"]
-KINDS = {"report", "note", "memory", "session", "kb_node", "pat", "role_epoch"}
+KINDS = {
+    "report",
+    "note",
+    "memory",
+    "session",
+    "kb_node",
+    "pat",
+    "role_epoch",
+    "memory_suppression",
+}
 CONTROL_KINDS = {"report", "pat", "role_epoch"}
 PREFIX = "@revocation-v1:"
 ZERO = "0" * 64
 MAX_FRAME = 16 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-_SELECTOR = re.compile(r"(?:report|note|memory|session|kb_node|pat|role_epoch):[0-9a-f]{64}\Z")
+_SELECTOR = re.compile(
+    r"(?:report|note|memory|session|kb_node|pat|role_epoch|memory_suppression|memory_scope|memory_condition):[0-9a-f]{64}\Z"
+)
 _EVENT_KEYS = {
     "event_id",
     "kind",
@@ -620,7 +643,7 @@ def _authority_lock(root, *, shared=False, create=True):
             if not create:
                 raise RecoveryRequiredError() from None
             with _directory(root.parent, create=True, private=False) as parent:
-                fcntl.flock(parent, fcntl.LOCK_EX)
+                _flock(parent, fcntl.LOCK_EX)
                 try:
                     try:
                         os.mkdir(root.name, 0o700, dir_fd=parent)
@@ -629,15 +652,15 @@ def _authority_lock(root, *, shared=False, create=True):
                     else:
                         os.fsync(parent)
                     directory = stack.enter_context(_directory(root))
-                    fcntl.flock(directory, fcntl.LOCK_EX)
+                    _flock(directory, fcntl.LOCK_EX)
                 finally:
-                    fcntl.flock(parent, fcntl.LOCK_UN)
+                    _flock(parent, fcntl.LOCK_UN)
         else:
-            fcntl.flock(directory, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+            _flock(directory, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         try:
             yield directory
         finally:
-            fcntl.flock(directory, fcntl.LOCK_UN)
+            _flock(directory, fcntl.LOCK_UN)
 
 
 def resolve_recovery_layout(
@@ -728,7 +751,7 @@ def _locked_stream(path, *, create=False):
     with _directory(path, create=create) as directory:
         lock = _file(directory, "append.lock", os.O_RDWR | (os.O_CREAT if create else 0))
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _flock(lock, fcntl.LOCK_EX)
             yield directory
         finally:
             os.close(lock)
@@ -758,7 +781,7 @@ def initialize_revocation_root(revocation_dir: Pathish, *, deployment_id: str | 
     with _authority_lock(root), _directory(root, create=True) as directory:
         lock = _file(directory, "initialize.lock", os.O_RDWR | os.O_CREAT)
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _flock(lock, fcntl.LOCK_EX)
             created_metadata = False
             try:
                 metadata = _read_json(directory, "deployment.json")
@@ -863,6 +886,12 @@ def _event(kind, owner, target, event_id, min_epoch, role, status, min_version, 
         min_version=min_version,
         identity_aliases=sorted(set(aliases)),
     )
+    if kind == "memory_suppression" and (
+        not target.startswith("memory_suppression:")
+        or len(aliases) != 2
+        or {a.split(":")[0] for a in aliases} != {"memory_scope", "memory_condition"}
+    ):
+        raise ValueError("invalid suppression")
     if event_id is None:
         event_id = hashlib.sha256(_json(result)).hexdigest()
     elif not isinstance(event_id, str) or not (_uuid(event_id) or _DIGEST.fullmatch(event_id)):
@@ -1229,6 +1258,15 @@ def _meta_put(db, key, value, *, private=False):
 
 def _private_effect_present(db, event):
     kind, target = event["kind"], event["target_id"]
+    if kind == "memory_suppression":
+        if event["min_version"] <= time():
+            return True
+        return bool(
+            db.execute(
+                "SELECT 1 FROM agent_memory_suppressions WHERE slot_hmac=? AND expires_at>=?",
+                (target, event["min_version"]),
+            ).fetchone()
+        )
     if not private_identity_denied(db, kind, target):
         return False
     for identity in _private_targets(db, event):
@@ -1899,6 +1937,12 @@ def _apply_private(db, event, data):
     kind, owner, target = event["kind"], event["owner_user_id"], event["target_id"]
     now, version = event["at_ns"] / 1_000_000_000, event["min_version"]
     store = _bound_kb(data, db)
+    if kind == "memory_suppression":
+        from .memory_records import replay_suppression
+
+        with store.transaction(owner):
+            replay_suppression(db, event, time())
+        return
     with store.transaction(owner) as db:
         targets = _private_targets(db, event)
         newly_denied = not private_identity_denied(db, kind, target)
@@ -2052,7 +2096,7 @@ def _legacy_snapshot(path, *, owner=None, prefix_bytes=None):
         digest, count, size = hashlib.sha256(), 0, 0
         with _directory(path.parent, private=owner is not None) as directory:
             with os.fdopen(_file(directory, path.name, os.O_RDONLY), "rb") as stream:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_SH)
+                _flock(stream.fileno(), fcntl.LOCK_SH)
                 limit = MAX_FRAME if owner else 1024 * 1024
                 while prefix_bytes is None or size < prefix_bytes:
                     raw = stream.readline(limit + 1)
@@ -2480,7 +2524,7 @@ def _replay_owner(data_dir, owner_user_id, *, connection, revocation_dir=None):
     with _directory(Path(data_dir) / "private-agents" / owner_user_id) as directory:
         fd = _file(directory, ".revocation-replay.lock", os.O_RDWR | os.O_CREAT)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            _flock(fd, fcntl.LOCK_EX)
             return _ensure_owner_revocations_replayed(
                 data_dir,
                 owner_user_id,
