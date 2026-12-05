@@ -122,7 +122,7 @@ CREATE TABLE wb_project_settings (
  study_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL,
  use_reports INTEGER NOT NULL DEFAULT 1 CHECK(use_reports IN (0,1)),
  use_notes INTEGER NOT NULL DEFAULT 1 CHECK(use_notes IN (0,1)),
- use_global_memory INTEGER NOT NULL DEFAULT 0 CHECK(use_global_memory IN (0,1)),
+ use_global_memory INTEGER NOT NULL DEFAULT 1 CHECK(use_global_memory IN (0,1)),
  use_public_daily INTEGER NOT NULL DEFAULT 1 CHECK(use_public_daily IN (0,1)), updated_at REAL NOT NULL,
  FOREIGN KEY(study_id,owner_user_id) REFERENCES wb_research_studies(id,owner_user_id) ON DELETE CASCADE
 );
@@ -346,6 +346,13 @@ def _verify_definitions(db, auth_version, *, v4, workspace=False):
     contract = _schema_contract(auth_version, v4, workspace)
     for table, (columns, checks, indexes, fks) in contract.items():
         actual = _column_definitions(db, table)
+        if table == "wb_project_settings" and "use_global_memory" in actual:
+            # The only accepted legacy difference is the old default. The
+            # versioned runtime migration rebuilds it before accepting writes.
+            old = actual["use_global_memory"]
+            expected = columns["use_global_memory"]
+            if old[3] == "0" and old[:3] + old[4:] == expected[:3] + expected[4:]:
+                actual["use_global_memory"] = expected
         required = columns
         if table not in CONTROL_PLANE_V4_TABLES | WORKSPACE_TABLES:
             required = {
@@ -915,7 +922,15 @@ def _open_control(database_path, *, readonly=False):
     finally:
         try:
             if db is not None:
-                db.close()
+                # Release SQL locks before waiting on the descriptor mutex;
+                # close would otherwise roll back this transaction implicitly.
+                if db.in_transaction:
+                    db.rollback()
+                # Last-connection close can unlink WAL/SHM. Serialize it with
+                # path verification so another opener cannot inspect a sidecar
+                # halfway through our own unlink; all inode checks stay intact.
+                with _CONTROL_DESCRIPTOR_LOCK:
+                    db.close()
         finally:
             if guard is not None:
                 guard.close()
@@ -1190,6 +1205,47 @@ class ControlPlaneStore:
         verify_control_plane_v4(database_path)
         self.database_path, self.clock = _path(database_path), clock
         self.revocation_dir = revocation_dir
+        self.migrate_memory_defaults()
+
+    def migrate_memory_defaults(self):
+        """Owner-approved one-time reset; later explicit choices are never reset."""
+        with _open_control(self.database_path) as existing:
+            if existing.execute(
+                "SELECT 1 FROM wb_runtime_meta WHERE key='memory_defaults:v2'"
+            ).fetchone():
+                return
+        with _open_control(self.database_path) as db, writer_transaction(db):
+            if not db.execute(
+                "SELECT 1 FROM wb_runtime_meta WHERE key='memory_defaults:v2'"
+            ).fetchone():
+                db.execute("UPDATE wb_project_settings SET use_global_memory=1")
+                sql = db.execute(
+                    "SELECT sql FROM sqlite_master WHERE name='wb_project_settings'"
+                ).fetchone()[0]
+                default = next(
+                    row[4]
+                    for row in db.execute("PRAGMA table_info(wb_project_settings)")
+                    if row[1] == "use_global_memory"
+                )
+                if default == "0":
+                    db.execute(
+                        "ALTER TABLE wb_project_settings RENAME TO wb_project_settings_memory_v1"
+                    )
+                    db.execute(
+                        re.sub(
+                            r"(use_global_memory\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+)0",
+                            r"\g<1>1",
+                            sql,
+                            flags=re.IGNORECASE,
+                        )
+                    )
+                    db.execute(
+                        "INSERT INTO wb_project_settings(study_id,owner_user_id,use_reports,use_notes,use_global_memory,use_public_daily,updated_at) SELECT study_id,owner_user_id,use_reports,use_notes,use_global_memory,use_public_daily,updated_at FROM wb_project_settings_memory_v1"
+                    )
+                    db.execute("DROP TABLE wb_project_settings_memory_v1")
+                db.execute(
+                    "INSERT INTO wb_runtime_meta(key,value) VALUES('memory_defaults:v2','1')"
+                )
 
     @contextmanager
     def connection(self):
@@ -1201,7 +1257,10 @@ class ControlPlaneStore:
             ensure_control_revocations_replayed(
                 self.database_path.parent, connection=db, revocation_dir=self.revocation_dir
             )
-            yield db
+            from .optional_work import bounded_sql
+
+            with bounded_sql(db):
+                yield db
 
     @contextmanager
     def transaction(self):
@@ -1484,10 +1543,12 @@ class ControlPlaneStore:
                 ).fetchone()
             )
 
-    def extend_turn_reservation(self, turn_id, *, additional_tokens=0, additional_cost_nusd=0):
+    def extend_turn_reservation(
+        self, turn_id, *, additional_tokens=0, additional_cost_nusd=0, db=None
+    ):
         _integer(additional_tokens)
         _integer(additional_cost_nusd)
-        with self.transaction() as db:
+        with self.transaction() if db is None else nullcontext(db) as db:
             turn = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()
@@ -1713,23 +1774,40 @@ class ControlPlaneStore:
         *,
         use_reports=True,
         use_notes=True,
-        use_global_memory=False,
+        use_global_memory=None,
         use_public_daily=True,
     ):
-        flags = (use_reports, use_notes, use_global_memory, use_public_daily)
+        explicit = use_global_memory is not None
+        flags = (
+            use_reports,
+            use_notes,
+            True if use_global_memory is None else use_global_memory,
+            use_public_daily,
+        )
         if any(type(v) not in (bool, int) or v not in (0, 1) for v in flags):
             raise ValueError("boolean settings required")
         with self.transaction() as db:
             self._member(db, owner_user_id, write=True)
+            if not explicit:
+                old = db.execute(
+                    "SELECT use_global_memory FROM wb_project_settings WHERE study_id=? AND owner_user_id=?",
+                    (study_id, owner_user_id),
+                ).fetchone()
+                flags = (use_reports, use_notes, bool(old[0]) if old else True, use_public_daily)
             if not db.execute(
                 "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
                 (study_id, owner_user_id),
             ).fetchone():
                 raise ControlStoreError("not_found", 404)
             db.execute(
-                "INSERT INTO wb_project_settings VALUES(?,?,?,?,?,?,?) ON CONFLICT(study_id) DO UPDATE SET use_reports=excluded.use_reports,use_notes=excluded.use_notes,use_global_memory=excluded.use_global_memory,use_public_daily=excluded.use_public_daily,updated_at=excluded.updated_at",
+                "INSERT INTO wb_project_settings(study_id,owner_user_id,use_reports,use_notes,use_global_memory,use_public_daily,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(study_id) DO UPDATE SET use_reports=excluded.use_reports,use_notes=excluded.use_notes,use_global_memory=excluded.use_global_memory,use_public_daily=excluded.use_public_daily,updated_at=excluded.updated_at",
                 (study_id, owner_user_id, *map(int, flags), self.clock()),
             )
+            if explicit:
+                db.execute(
+                    "INSERT INTO wb_runtime_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("memory_choice:v2:" + study_id, str(int(use_global_memory))),
+                )
 
     def get_project_settings(self, owner_user_id, study_id):
         with self.connection() as db:

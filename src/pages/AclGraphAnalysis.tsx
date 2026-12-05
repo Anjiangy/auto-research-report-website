@@ -12,6 +12,7 @@ import {
   formatRepositoryLabel,
   formatPrStateBadge,
   getAclGraphAnalysisStats,
+  getAclGraphRepositoryCounts,
   getAdjacentAclGraphCards,
   getVenueBadge,
   type AclGraphCard,
@@ -95,6 +96,7 @@ export type AnalysisCopy = {
   background?: string;
   progress?: string;
   opportunity?: string;
+  paperGroup?: string;
   showStepTags?: boolean;
 };
 
@@ -136,6 +138,7 @@ export default function AclGraphAnalysis({
   const jumpFrame = useRef<number | undefined>(undefined);
   const sections = useMemo(() => topic ? graphSections(problems, topic === "inference-diagnosis") : [], [problems, topic]);
   const stats = getAclGraphAnalysisStats(problems);
+  const otherRepositories = Object.entries(getAclGraphRepositoryCounts(problems)).filter(([repository]) => !["vllm-project/vllm", "vllm-project/vllm-ascend"].includes(repository));
   const filteredProblems = filterAclGraphProblems(problems, kindFilter, keyword);
   const cardParam = query.get("card");
   const activeEntry = cardParam ? findAclGraphCardById(cardParam, problems) : undefined;
@@ -209,7 +212,7 @@ export default function AclGraphAnalysis({
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> {labels.count}</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
-        <span>{stats.prs} 条工程 PR <small>Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}</small></span>
+        <span>{stats.prs} 条工程 PR <small>vLLM Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}{otherRepositories.map(([repository, count]) => <span key={repository}> · {formatRepositoryLabel(repository)} {count}</span>)}</small></span>
         <span className="acl-analysis-tip">点击卡片查看完整剖析 <ArrowUpRight size={14} aria-hidden="true" /></span>
       </div>
     </header>
@@ -280,7 +283,7 @@ export default function AclGraphAnalysis({
         {renderProblemFooter?.(problem)}
         <div className="acl-cards-block" data-selection-barrier>
           {papers.length > 0 && <div className="acl-card-group">
-            <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-paper-dot" />{labels.papers} · {papers.length} 篇</h3>
+            <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-paper-dot" />{copy.paperGroup ?? labels.papers} · {papers.length} 篇</h3>
             <div className="acl-card-grid">{papers.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} />)}</div>
           </div>}
           {prs.length > 0 && <div className="acl-card-group">

@@ -19,6 +19,7 @@ import SpecDecTopic, { SpecDecTopicCard } from "./SpecDecTopic";
 import KvQuantizationTopic, { KvQuantizationTopicCard, kvQuantizationStats } from "./KvQuantizationTopic";
 import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTopicWorkbench";
 import InferenceDiagnosisTopic, { InferenceDiagnosisTopicCard } from "./InferenceDiagnosisTopic";
+import DistributedParallelTopic, { DistributedParallelTopicCard } from "./DistributedParallelTopic";
 
 export type Entry = {
   workId: string;
@@ -85,6 +86,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />
         ) : view === "report" && query.has("version") ? (
           <PublicTopicVersion topic={topic} version={query.get("version")!} />
+        ) : topic.id === "distributed-parallel-optimization" ? (
+          <DistributedParallelTopic />
         ) : topic.id === "inference-diagnosis" ? (
           <InferenceDiagnosisTopic />
         ) : topic.id === "distributed-inference-control-plane" ? (
@@ -128,7 +131,9 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
 
           <ul className="topic-directory">
             {publishedTopics.map((row) =>
-              row.id === "inference-diagnosis" ? (
+              row.id === "distributed-parallel-optimization" ? (
+                <DistributedParallelTopicCard key={row.id} />
+              ) : row.id === "inference-diagnosis" ? (
                 <InferenceDiagnosisTopicCard key={row.id} />
               ) : row.id === "distributed-inference-control-plane" ? (
                 <ControlPlaneCard key={row.id} topic={row} />

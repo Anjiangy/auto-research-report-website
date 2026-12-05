@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { WorkbenchApi, WorkbenchError, type Job } from "./workbench-api";
 import { AgentApiError, type AgentMemoryItem, type MemoryClientLike, type NotesClientLike, type PrivateNoteItem,
@@ -518,7 +518,7 @@ describe("section and selection callbacks", () => {
 });
 
 function memory(overrides: Partial<AgentMemoryItem> = {}): AgentMemoryItem {
-  return { memoryId: "m1", sessionId: "session-1", body: "记忆正文 ONE", state: "proposed", status: "proposed", version: 1,
+  return { memoryId: "m1", sessionId: "session-1", body: "记忆正文 ONE", state: "committed", status: "confirmed", version: 1,
     consentVersion: null, sourceRefs: ["report:r1"], createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString(),
     deletedAt: null, memoryType: "conclusion", ...overrides };
 }
@@ -526,6 +526,7 @@ function memoryClient(items = [memory()]) {
   const get = (id: string) => items.find(item => item.memoryId === id) ?? items[0];
   const retracted = async (id: string) => ({ ...get(id), body: "must be redacted", state: "retracted" as const, status: "retracted" as const });
   return {
+    getMemory: vi.fn<NonNullable<MemoryClientLike["getMemory"]>>().mockImplementation(async id => get(id)),
     listMemories: vi.fn<MemoryClientLike["listMemories"]>().mockResolvedValue({ items, limit: 100, offset: 0, hasMore: false }),
     confirmMemory: vi.fn<MemoryClientLike["confirmMemory"]>().mockImplementation(async id => ({ ...get(id), state: "committed", status: "confirmed", version: 2 })),
     editMemory: vi.fn<MemoryClientLike["editMemory"]>().mockImplementation(async (id, input) => ({ ...get(id), body: input.body, version: input.version + 1, state: "committed", status: "confirmed" })),
@@ -539,90 +540,93 @@ function memoryDisplay(client: MemoryClientLike, props: Partial<Parameters<typeo
   return <WorkbenchMemoryPanel open memoryApi={client} onClose={vi.fn()} sessionId="session-1" studyId="s1" memoryMode="confirm_first" {...props} />;
 }
 
-describe("long-term memory drawer", () => {
-  it("shows types, explicit hypothesis warnings, states and retention while suppressing retracted bodies", async () => {
-    const items = [memory(), memory({ memoryId: "m2", body: "偏好正文", memoryType: "preference", state: "committed", status: "confirmed", retentionPolicy: "自定义保留策略" }),
-      memory({ memoryId: "m3", body: "假设正文", memoryType: "hypothesis" }), memory({ memoryId: "m4", body: "NEVER SHOW RETRACTED", state: "retracted", status: "retracted" })];
-    const client = memoryClient(items); render(memoryDisplay(client)); await settle();
-    expect(screen.getByText("结论")).toBeTruthy(); expect(screen.getByText("偏好")).toBeTruthy(); expect(screen.getByText("待验证假设")).toBeTruthy();
-    expect(screen.getByText(/尚未证实，请勿直接当作已确认事实/)).toBeTruthy(); expect(screen.getByText("自定义保留策略")).toBeTruthy();
-    expect(screen.getAllByText(/关联报告满 30 天归档或主动删除时同步失效/).length).toBeGreaterThan(0);
-    expect(screen.queryByText("NEVER SHOW RETRACTED")).toBeNull();
-    fireEvent.change(screen.getByLabelText("状态"), { target: { value: "retracted" } }); await settle();
-    expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(screen.queryByText("NEVER SHOW RETRACTED")).toBeNull();
+describe("silent memory drawer", () => {
+
+  const evidence = { reportId: "r1", reportVersion: "report-v7", studyId: "s1", nodeId: "kb:abc123", readableUntil: DEADLINE };
+  function finding() { return memory({ evidenceStatus: "source_supported", kind: "research_finding", version: 3, evidenceSources: [evidence] }); }
+  it("shows separate report and memory versions and rechecks evidence before opening", async () => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn();
+    render(memoryDisplay(client, { onOpenEvidence })); await settle();
+    expect(screen.getByText("报告版本 report-v7")).toBeTruthy();
+    expect(screen.getByText("记忆版本 v3")).toBeTruthy();
+    expect(screen.getByText("证据位置 kb:abc123")).toBeTruthy();
+    await click("查看来源报告");
+    expect(client.getMemory).toHaveBeenCalledWith("m1", expect.any(AbortSignal));
+    expect(onOpenEvidence).toHaveBeenCalledWith(evidence);
   });
-  it("confirms a proposal and supports one-click undo with a redacted callback", async () => {
-    const client = memoryClient(), onMemoryChanged = vi.fn(); render(memoryDisplay(client, { onMemoryChanged })); await settle();
-    await click("确认"); expect(client.confirmMemory).toHaveBeenCalledWith("m1", expect.any(AbortSignal)); expect(within(screen.getByRole("article", { name: "个人私有记忆" })).getByText("已保存")).toBeTruthy();
-    await click("一键撤销"); expect(client.deleteMemory).toHaveBeenCalledWith("m1", expect.any(AbortSignal));
-    expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByText("must be redacted")).toBeNull();
-    expect(onMemoryChanged).toHaveBeenLastCalledWith(expect.objectContaining({ body: "", state: "retracted" }), "delete");
+  it.each([404, 410, 401])("removes source details when fresh authorization fails with %s", async status => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn();
+    client.getMemory.mockRejectedValueOnce(new AgentApiError("unavailable", status === 401 ? "authz_stale" : "not_found", status));
+    render(memoryDisplay(client, { onOpenEvidence })); await settle(); await click("查看来源报告");
+    expect(onOpenEvidence).not.toHaveBeenCalled();
+    expect(screen.queryByText("报告版本 report-v7")).toBeNull();
+    expect(screen.queryByText("记忆正文 ONE")).toBeNull();
   });
-  it("edits and confirms proposed memories using version and confirm:true", async () => {
-    const client = memoryClient(); render(memoryDisplay(client)); await settle(); await click("修改正文后确认");
-    fireEvent.change(screen.getByLabelText("记忆正文"), { target: { value: " 修订提议 " } }); await click("保存修改并确认");
-    expect(client.editMemory).toHaveBeenCalledWith("m1", { body: "修订提议", version: 1, confirm: true, memoryType: "conclusion" }, expect.any(AbortSignal));
-    expect(screen.getByText("修订提议")).toBeTruthy();
+  it.each(["version", "deleted", "manual", "expired"])("does not open changed or invalid evidence: %s", async change => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn();
+    client.getMemory.mockResolvedValueOnce(change === "deleted" ? { ...finding(), state: "retracted", status: "retracted" }
+      : change === "manual" ? { ...finding(), evidenceStatus: "manual", evidenceSources: [] }
+      : { ...finding(), evidenceSources: [{ ...evidence, ...(change === "version" ? { reportVersion: "report-v8" } : { readableUntil: new Date(NOW - 1).toISOString() }) }] });
+    render(memoryDisplay(client, { onOpenEvidence })); await settle(); await click("查看来源报告");
+    expect(onOpenEvidence).not.toHaveBeenCalled();
+    expect(screen.queryByText("报告版本 report-v7")).toBeNull();
   });
-  it("edits committed memories and reloads latest versions on a 409 conflict", async () => {
-    const item = memory({ state: "committed", status: "confirmed" }), client = memoryClient([item]);
+  it("ignores a source authorization response after the drawer closes", async () => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn(), pending = deferred<AgentMemoryItem>();
+    client.getMemory.mockReturnValueOnce(pending.promise);
+    const view = render(memoryDisplay(client, { onOpenEvidence })); await settle(); await click("查看来源报告");
+    view.rerender(memoryDisplay(client, { onOpenEvidence, open: false }));
+    await act(async () => pending.resolve(finding()));
+    expect(onOpenEvidence).not.toHaveBeenCalled();
+    expect(client.getMemory.mock.calls[0][1]?.aborted).toBe(true);
+  });
+  it("clears evidence coordinates from permanent deletion receipts", async () => {
+    const client = memoryClient([finding()]), onMemoryChanged = vi.fn();
+    render(memoryDisplay(client, { onMemoryChanged, onOpenEvidence: vi.fn() })); await settle(); await click("删除");
+    expect(onMemoryChanged).toHaveBeenCalledWith(expect.objectContaining({ evidenceSources: [], sourceRefs: [], body: "" }), "delete");
+    expect(screen.queryByText("报告版本 report-v7")).toBeNull();
+  });
+
+  it("searches and filters saved memories on the server", async () => {
+    const client = memoryClient(); render(memoryDisplay(client)); await settle();
+    fireEvent.change(screen.getByLabelText("搜索记忆"), { target: { value: "实验" } }); await settle();
+    fireEvent.change(screen.getByLabelText("类型"), { target: { value: "conclusion" } }); await settle();
+    expect(client.listMemories).toHaveBeenLastCalledWith(expect.objectContaining({ q: "实验", kind: "research_finding", status: "committed" }), expect.any(AbortSignal));
+  });
+  it("edits saved memories with a version and replaces a superseded identity", async () => {
+    const client = memoryClient(); client.editMemory.mockResolvedValue(memory({ memoryId: "m-new", body: "手动修改", version: 2, manualLock: true }));
+    render(memoryDisplay(client)); await settle(); await click("编辑正文"); fireEvent.change(screen.getByLabelText("记忆正文"), { target: { value: "手动修改" } }); await click("保存修改");
+    expect(client.editMemory).toHaveBeenCalledWith("m1", { body: "手动修改", version: 1 }, expect.any(AbortSignal));
+    expect(screen.getByText("手动修改")).toBeTruthy(); expect(screen.queryByText("记忆正文 ONE")).toBeNull();
+    await click("刷新记忆"); expect(screen.queryByText("记忆正文 ONE")).toBeNull();
+  });
+  it("reloads the latest version after an edit conflict", async () => {
+    const client = memoryClient(); render(memoryDisplay(client)); await settle(); await click("编辑正文");
     client.editMemory.mockRejectedValueOnce(new AgentApiError("conflict", "version_conflict", 409));
-    render(memoryDisplay(client)); await settle(); await click("编辑正文");
-    client.listMemories.mockResolvedValueOnce({ items: [{ ...item, version: 5, body: "最新记忆" }], limit: 100, offset: 0, hasMore: false });
-    await click("保存修改"); expect(screen.getByText(/记忆版本冲突/)).toBeTruthy(); expect(screen.getByText("最新记忆")).toBeTruthy();
-    await click("编辑正文"); fireEvent.change(screen.getByLabelText("记忆正文"), { target: { value: "修改最新版" } }); await click("保存修改");
-    expect(client.editMemory.mock.calls[1][1]).toEqual({ body: "修改最新版", version: 5, memoryType: "conclusion" });
+    client.listMemories.mockResolvedValueOnce({ items: [memory({ version: 3, body: "新版" })], limit: 100, offset: 0, hasMore: false });
+    await click("保存修改"); expect(screen.getByText("新版")).toBeTruthy(); expect(screen.queryByLabelText("记忆正文")).toBeNull();
   });
-  it.each(["reject", "delete"] as const)("supports %s without retaining private body", async action => {
-    const item = memory(action === "delete" ? { state: "committed", status: "confirmed" } : {}), client = memoryClient([item]);
-    render(memoryDisplay(client)); await settle(); await click(action === "reject" ? "拒绝" : "删除");
-    expect(action === "reject" ? client.rejectMemory : client.deleteMemory).toHaveBeenCalledWith("m1", expect.any(AbortSignal));
-    expect(screen.queryByText(item.body)).toBeNull(); expect(screen.queryByText("must be redacted")).toBeNull();
+  it.each(["researcher", "viewer"] as const)("permanently deletes for %s and redacts receipts", async memberRole => {
+    const client = memoryClient(), onMemoryChanged = vi.fn(); render(memoryDisplay(client, { memberRole, onMemoryChanged })); await settle();
+    if (memberRole === "viewer") expect(screen.queryByRole("button", { name: "编辑正文" })).toBeNull();
+    await click("删除"); expect(client.deleteMemory).toHaveBeenCalledWith("m1", expect.any(AbortSignal));
+    expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByText("must be redacted")).toBeNull();
+    expect(onMemoryChanged).toHaveBeenCalledWith(expect.objectContaining({ body: "", sourceRefs: [] }), "delete");
   });
-  it("requires explicit versioned consent to auto-commit and revokes it when returning to confirm-first", async () => {
-    const client = memoryClient([]), onMemoryModeChanged = vi.fn(); render(memoryDisplay(client, { onMemoryModeChanged })); await settle();
-    expect(screen.getByText("当前模式：确认后写入（默认）")).toBeTruthy(); await click("切换为自动写入（可一键撤销）");
-    const confirm = screen.getByRole("button", { name: "确认启用自动写入" }) as HTMLButtonElement; expect(confirm.disabled).toBe(true);
-    fireEvent.click(confirm); expect(client.setSessionMemoryMode).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("checkbox", { name: /memory-auto-commit-v1/ })); expect(confirm.disabled).toBe(false); await click("确认启用自动写入");
-    expect(client.setSessionMemoryMode).toHaveBeenCalledWith("session-1", { memoryMode: "auto_commit_with_undo", consentVersion: "memory-auto-commit-v1" }, expect.any(AbortSignal));
-    expect(onMemoryModeChanged).toHaveBeenCalledWith({ sessionId: "session-1", memoryMode: "auto_commit_with_undo", consentVersion: "memory-auto-commit-v1" });
-    await click("切回确认后写入（撤回自动写入同意）");
-    expect(client.setSessionMemoryMode).toHaveBeenLastCalledWith("session-1", { memoryMode: "confirm_first", consentVersion: null }, expect.any(AbortSignal));
-    await click("切换为自动写入（可一键撤销）"); expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
-  });
-  it("viewer can reject, undo and delete but cannot confirm, edit or enable auto-commit", async () => {
-    const client = memoryClient([memory(), memory({ memoryId: "m2", state: "committed", status: "confirmed" }), memory({ memoryId: "m3", state: "committed", status: "confirmed" })]);
-    render(memoryDisplay(client, { memberRole: "viewer" })); await settle();
-    for (const name of ["确认", "修改正文后确认", "编辑正文", "切换为自动写入（可一键撤销）"]) expect(screen.queryByRole("button", { name })).toBeNull();
-    await click("拒绝"); await click("删除"); await click("删除");
-    expect(client.rejectMemory).toHaveBeenCalledOnce(); expect(client.deleteMemory).toHaveBeenCalledTimes(2);
-  });
-  it("closing the drawer aborts the request and never restores a late response on reopen", async () => {
+  it("closing aborts the request and ignores late responses", async () => {
     const pending = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>(), client = memoryClient(); client.listMemories.mockReturnValueOnce(pending.promise);
-    const onClose = vi.fn(), view = render(memoryDisplay(client, { onClose })); await settle(); const signal = client.listMemories.mock.calls[0][1]!;
-    await click("关闭我的记忆"); expect(onClose).toHaveBeenCalledOnce(); view.rerender(memoryDisplay(client, { open: false })); expect(signal.aborted).toBe(true);
+    const view = render(memoryDisplay(client)); await settle(); const signal = client.listMemories.mock.calls[0][1]!;
+    view.rerender(memoryDisplay(client, { open: false })); expect(signal.aborted).toBe(true);
     await act(async () => pending.resolve({ items: [memory({ body: "late secret" })], limit: 100, offset: 0, hasMore: false }));
     view.rerender(memoryDisplay(client)); await settle(); expect(screen.queryByText("late secret")).toBeNull(); expect(screen.getByText("记忆正文 ONE")).toBeTruthy();
   });
-  it.each(["list", "write", "mode"] as const)("authz_stale during %s aborts and wipes all in-memory state", async origin => {
+  it.each(["list", "edit", "delete"] as const)("auth loss during %s clears private state", async origin => {
     const client = memoryClient(), onAuthLost = vi.fn(); render(memoryDisplay(client, { onAuthLost })); await settle();
-    const authError = new AgentApiError("session expired", "authz_stale", 401);
-    if (origin === "list") { client.listMemories.mockRejectedValueOnce(authError); await click("刷新记忆"); }
-    if (origin === "write") { client.confirmMemory.mockRejectedValueOnce(authError); await click("确认"); }
-    if (origin === "mode") { client.setSessionMemoryMode.mockRejectedValueOnce(authError); await click("切换为自动写入（可一键撤销）"); fireEvent.click(screen.getByRole("checkbox")); await click("确认启用自动写入"); }
+    const failure = new AgentApiError("expired", "authz_stale", 401);
+    if (origin === "list") { client.listMemories.mockRejectedValueOnce(failure); await click("刷新记忆"); }
+    if (origin === "edit") { client.editMemory.mockRejectedValueOnce(failure); await click("编辑正文"); await click("保存修改"); }
+    if (origin === "delete") { client.deleteMemory.mockRejectedValueOnce(failure); await click("删除"); }
     expect(onAuthLost).toHaveBeenCalledOnce(); expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.getByText("访问已停止，当前记忆列表已清空。")).toBeTruthy();
-    const signal = origin === "list" ? client.listMemories.mock.calls.at(-1)?.[1] : origin === "write" ? client.confirmMemory.mock.calls[0][1] : client.setSessionMemoryMode.mock.calls[0][2];
-    expect(signal?.aborted).toBe(true);
-  });
-  it("uses actual PATCH wire body for edit-and-confirm", async () => {
-    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === "PATCH"
-      ? Response.json(memory({ ...JSON.parse(String(init.body)), state: "committed", status: "confirmed", version: 2 }))
-      : Response.json({ items: [memory()], limit: 100, offset: 0, hasMore: false }));
-    vi.stubGlobal("fetch", fetcher); render(memoryDisplay(new WorkbenchMemoryApi({ getCsrfToken: () => "csrf-test" }))); await settle();
-    await click("修改正文后确认"); fireEvent.change(screen.getByLabelText("记忆正文"), { target: { value: "PATCH 正文" } }); await click("保存修改并确认");
-    const request = fetcher.mock.calls.find(([, init]) => init?.method === "PATCH")!;
-    expect(String(request[0])).toContain("/api/agent/memories/m1"); expect(JSON.parse(String(request[1]?.body))).toEqual({ body: "PATCH 正文", version: 1, confirm: true, memoryType: "conclusion" });
   });
 });
 
@@ -801,26 +805,6 @@ describe("verifier 1: identity boundaries and body-decoding cancellation", () =>
     expect(screen.getByText("我的私有想法")).toBeTruthy();
   });
 
-  it.each(["list", "edit", "consent"] as const)("memoryApi replacement clears %s state, aborts requests and ignores late success", async origin => {
-    const client = memoryClient(), onMemoryChanged = vi.fn(), onMemoryModeChanged = vi.fn();
-    const pendingList = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>();
-    const pendingEdit = deferred<AgentMemoryItem>();
-    const pendingMode = deferred<Awaited<ReturnType<MemoryClientLike["setSessionMemoryMode"]>>>();
-    const view = render(memoryDisplay(client, { onMemoryChanged, onMemoryModeChanged })); await settle();
-    if (origin === "list") { client.listMemories.mockReturnValueOnce(pendingList.promise); await click("刷新记忆"); }
-    else if (origin === "edit") { await click("修改正文后确认"); client.editMemory.mockReturnValueOnce(pendingEdit.promise); await click("保存修改并确认"); }
-    else { await click("切换为自动写入（可一键撤销）"); fireEvent.click(screen.getByRole("checkbox")); client.setSessionMemoryMode.mockReturnValueOnce(pendingMode.promise); await click("确认启用自动写入"); }
-    const signal = origin === "list" ? client.listMemories.mock.calls.at(-1)![1]! : origin === "edit" ? client.editMemory.mock.calls[0][2]! : client.setSessionMemoryMode.mock.calls[0][2]!;
-    const next = memoryClient([memory({ memoryId: "m2", body: "NEW MEMORY" })]);
-    view.rerender(memoryDisplay(next, { onMemoryChanged, onMemoryModeChanged }));
-    expect(signal.aborted).toBe(true); expect(screen.queryByText("记忆正文 ONE")).toBeNull();
-    expect(screen.queryByLabelText("记忆正文")).toBeNull(); expect(screen.queryByRole("checkbox")).toBeNull();
-    await act(async () => { pendingList.resolve({ items: [memory()], limit: 100, offset: 0, hasMore: false }); pendingEdit.resolve(memory()); pendingMode.resolve({ sessionId: "session-1", memoryMode: "auto_commit_with_undo", consentVersion: "old-consent" }); });
-    await settle(); expect(screen.getByText("NEW MEMORY")).toBeTruthy(); expect(screen.queryByText("记忆正文 ONE")).toBeNull();
-    expect(onMemoryChanged).not.toHaveBeenCalled(); expect(onMemoryModeChanged).not.toHaveBeenCalled(); expect(next.listMemories).toHaveBeenCalledOnce();
-    await click("切换为自动写入（可一键撤销）"); expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
-  });
-
   it.each(["epoch", "owner", "csrf"] as const)("the real memory SDK invalidates cached state when its provider's %s changes", async change => {
     let epoch = 0, owner = "one", csrf = "one";
     vi.spyOn(api, "currentAuthEpoch").mockImplementation(() => epoch); vi.spyOn(api, "getSessionOwner").mockImplementation(() => owner);
@@ -829,7 +813,7 @@ describe("verifier 1: identity boundaries and body-decoding cancellation", () =>
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ items: [memory()], limit: 100, offset: 0, hasMore: false }))
       .mockReturnValueOnce(pending.promise).mockResolvedValue(Response.json({ items: [memory({ body: "NEW IDENTITY MEMORY" })], limit: 100, offset: 0, hasMore: false }));
     const client = new WorkbenchMemoryApi(api, { fetchImpl: fetcher });
-    const view = render(memoryDisplay(client)); await settle(); await click("修改正文后确认"); await click("保存修改并确认");
+    const view = render(memoryDisplay(client)); await settle(); await click("编辑正文"); await click("保存修改");
     const signal = fetcher.mock.calls[1][1]!.signal!;
     if (change === "epoch") epoch++; else if (change === "owner") owner = "two"; else csrf = "two";
     view.rerender(memoryDisplay(client)); expect(signal.aborted).toBe(true); expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByLabelText("记忆正文")).toBeNull();
@@ -845,16 +829,7 @@ describe("verifier 1: identity boundaries and body-decoding cancellation", () =>
     await act(async () => pending.resolve({ items: [memory({ body: "OLD EPOCH" })], limit: 100, offset: 0, hasMore: false }));
     expect(screen.queryByText("OLD EPOCH")).toBeNull(); expect(screen.getByText("记忆正文 ONE")).toBeTruthy(); expect(client.listMemories).toHaveBeenCalledTimes(2);
   });
-  it("invalidates list generations on filter changes without resetting confirmed session consent", async () => {
-    const client = memoryClient([]), oldList = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>();
-    render(memoryDisplay(client)); await settle();
-    await click("切换为自动写入（可一键撤销）"); fireEvent.click(screen.getByRole("checkbox")); await click("确认启用自动写入");
-    client.listMemories.mockReturnValueOnce(oldList.promise); await click("刷新记忆"); const signal = client.listMemories.mock.calls.at(-1)![1]!;
-    fireEvent.change(screen.getByLabelText("状态"), { target: { value: "committed" } }); await settle(); expect(signal.aborted).toBe(true);
-    await act(async () => oldList.resolve({ items: [memory({ body: "OLD FILTER BODY", state: "committed", status: "confirmed" })], limit: 100, offset: 0, hasMore: false }));
-    expect(screen.queryByText("OLD FILTER BODY")).toBeNull(); expect(screen.getByText("当前模式：自动写入并支持一键撤销")).toBeTruthy();
-    expect(screen.getByText("当前同意版本 (consent_version)：memory-auto-commit-v1")).toBeTruthy();
-  });
+
 });
 
 const unavailableErrors = [[409, "state_conflict"], [410, "report_archived"], [410, "source_deleted"], [404, "not_found"]] as const;
@@ -862,10 +837,10 @@ describe("verifier 2: source/state failures scrub memory before reconciliation",
   it.each(unavailableErrors.flatMap(([status, code]) => ([false, true] as const).map(refreshFails => ({ status, code, refreshFails }))))(
     "$status $code scrubs the drawer before refresh (refreshFails=$refreshFails)", async ({ status, code, refreshFails }) => {
       const client = memoryClient(), reconciliation = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>();
-      render(memoryDisplay(client)); await settle(); await click("修改正文后确认");
+      render(memoryDisplay(client)); await settle(); await click("编辑正文");
       client.editMemory.mockRejectedValueOnce(new AgentApiError("PRIVATE SERVER DETAIL", code, status));
       client.listMemories.mockReturnValueOnce(reconciliation.promise);
-      await click("保存修改并确认");
+      await click("保存修改");
       expect(client.listMemories).toHaveBeenCalledTimes(2);
       expect(screen.queryByLabelText("记忆正文")).toBeNull(); expect(screen.queryByText("记忆正文 ONE")).toBeNull();
       expect(screen.queryByText("report:r1")).toBeNull(); expect(screen.queryByText("PRIVATE SERVER DETAIL")).toBeNull();
@@ -881,7 +856,7 @@ describe("verifier 2: source/state failures scrub memory before reconciliation",
 
   it.each(["report_archived", "source_deleted"] as const)("a list 410 %s clears all cached bodies, sources and editor", async code => {
     const client = memoryClient([memory(), memory({ memoryId: "m2", body: "SECOND PRIVATE MEMORY", sourceRefs: ["private-second-source"] })]);
-    render(memoryDisplay(client)); await settle(); fireEvent.click(screen.getAllByRole("button", { name: "修改正文后确认" })[0]);
+    render(memoryDisplay(client)); await settle(); fireEvent.click(screen.getAllByRole("button", { name: "编辑正文" })[0]);
     client.listMemories.mockRejectedValueOnce(new AgentApiError("private detail", code, 410)); await click("刷新记忆");
     expect(screen.queryByLabelText("记忆正文")).toBeNull(); expect(screen.queryAllByRole("article", { name: "个人私有记忆" })).toHaveLength(0);
     for (const text of ["记忆正文 ONE", "SECOND PRIVATE MEMORY", "report:r1", "private-second-source", "private detail"]) expect(screen.queryByText(text)).toBeNull();
@@ -1112,29 +1087,7 @@ describe("verifier 6: quick highlight retries retain the exact event and idempot
 });
 
 describe("verifier 7: real retracted tombstones remain visible and fully redacted", () => {
-  it("lists a deletedAt tombstone only under retracted, showing version/time without body or sourceRefs", async () => {
-    const tombstone = memory({ state: "retracted", status: "retracted", version: 9, body: "TOMBSTONE PRIVATE BODY",
-      sourceRefs: ["TOMBSTONE PRIVATE SOURCE"], deletedAt: "2026-12-01T00:00:00Z" });
-    const client = memoryClient([tombstone]), view = render(memoryDisplay(client)); await settle();
-    expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("状态"), { target: { value: "retracted" } }); await settle();
-    expect(client.listMemories.mock.calls.at(-1)?.[0]).toMatchObject({ status: "retracted" });
-    const card = screen.getByRole("article", { name: "个人私有记忆" });
-    expect(within(card).getByText("已撤销并清除索引")).toBeTruthy(); expect(within(card).getByText("v9")).toBeTruthy();
-    expect(card.querySelector("time")?.getAttribute("datetime")).toBe(tombstone.deletedAt);
-    expect(card.querySelector("time")?.textContent).toBe(tombstone.deletedAt);
-    expect(view.container.textContent).not.toContain(tombstone.body); expect(view.container.textContent).not.toContain(tombstone.sourceRefs[0]);
-    expect(within(card).queryByLabelText("记忆来源")).toBeNull(); expect(within(card).queryAllByRole("button")).toHaveLength(0);
-    expect(tombstone.body).toBe("TOMBSTONE PRIVATE BODY"); expect(tombstone.sourceRefs).toEqual(["TOMBSTONE PRIVATE SOURCE"]);
-  });
-  it.each(["retracted", "deleted"] as const)("redacts both fields in a %s mutation receipt before notifying the parent", async kind => {
-    const client = memoryClient(), onMemoryChanged = vi.fn();
-    client.confirmMemory.mockResolvedValueOnce(memory({ body: "PRIVATE RECEIPT", sourceRefs: ["PRIVATE RECEIPT SOURCE"],
-      ...(kind === "retracted" ? { state: "retracted", status: "retracted" } : { state: "committed", status: "confirmed", deletedAt: "2026-12-01T00:00:00Z" }) }));
-    const view = render(memoryDisplay(client, { onMemoryChanged })); await settle(); await click("确认");
-    expect(onMemoryChanged).toHaveBeenCalledWith(expect.objectContaining({ body: "", sourceRefs: [] }), "confirm");
-    expect(view.container.textContent).not.toContain("PRIVATE RECEIPT");
-  });
+
   it("also redacts inline retracted source references", () => {
     const view = render(<WorkbenchMemoryProposal memoryId="m1" state="retracted" body="PRIVATE TOMBSTONE" sourceRefs={["PRIVATE SOURCE"]} />);
     expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(view.container.textContent).not.toContain("PRIVATE");
@@ -1216,86 +1169,15 @@ describe("R2 finding 1: in-place auth rotation evicts private state without a pa
     expect(view.container.textContent).not.toContain("我的私有想法"); expect(onAuthLost).toHaveBeenCalledOnce(); expect(onNotesChanged).not.toHaveBeenCalled();
   });
 
-  it.each(["save", "confirm", "edit", "reject", "undo", "delete", "refresh", "mode", "consent"] as const)("memory %s evicts body, editor and consent immediately", async action => {
-    let epoch = 0;
-    const item = memory(["undo", "delete"].includes(action) ? { state: "committed", status: "confirmed" } : {});
-    const client = Object.assign(memoryClient([item]), { currentAuthEpoch: () => epoch }), onAuthLost = vi.fn();
-    const view = render(memoryDisplay(client, { onAuthLost })); await settle();
-    await click(item.state === "committed" ? "编辑正文" : "修改正文后确认");
-    fireEvent.change(screen.getByLabelText("记忆正文"), { target: { value: "PRIVATE MEMORY DRAFT" } });
-    await click("切换为自动写入（可一键撤销）"); fireEvent.click(screen.getByRole("checkbox"));
-    epoch++;
-    fireEvent.click(screen.getByRole("button", { name: { save: "保存修改并确认", confirm: "确认", edit: "修改正文后确认", reject: "删除", undo: "删除", delete: "删除", refresh: "刷新记忆", mode: "确认启用自动写入", consent: "取消启用" }[action] }));
-    expect(screen.getByText("访问已停止，当前记忆列表已清空。")).toBeTruthy();
-    expect(view.container.querySelector("textarea, input")).toBeNull();
-    for (const value of [item.body, "report:r1", "PRIVATE MEMORY DRAFT"]) expect(view.container.textContent).not.toContain(value);
-    await settle(); expect(onAuthLost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "authz_stale", status: 401 }));
-    expect(client.listMemories).toHaveBeenCalledOnce();
-    for (const method of [client.editMemory, client.confirmMemory, client.rejectMemory, client.deleteMemory, client.deleteMemory, client.setSessionMemoryMode]) expect(method).not.toHaveBeenCalled();
-  });
-
-  it.each(["save", "confirm"] as const)("the real memory SDK's protected auth provider is checked before %s", async action => {
+  it.each(["save", "delete"] as const)("the real memory SDK's protected auth provider is checked before %s", async action => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [memory()], limit: 100, offset: 0, hasMore: false }));
     const client = new WorkbenchMemoryApi(api, { fetchImpl: fetcher }), onAuthLost = vi.fn();
-    const view = render(memoryDisplay(client, { onAuthLost })); await settle(); await click("修改正文后确认");
-    api.cancelAuth(); fireEvent.click(screen.getByRole("button", { name: action === "save" ? "保存修改并确认" : "确认" }));
+    const view = render(memoryDisplay(client, { onAuthLost })); await settle(); await click("编辑正文");
+    api.cancelAuth(); fireEvent.click(screen.getByRole("button", { name: action === "save" ? "保存修改" : "删除" }));
     expect(view.container.querySelector("textarea")).toBeNull(); expect(view.container.textContent).not.toContain("记忆正文 ONE");
     expect(screen.getByText("访问已停止，当前记忆列表已清空。")).toBeTruthy(); expect(onAuthLost).toHaveBeenCalledOnce(); expect(fetcher).toHaveBeenCalledOnce();
   });
 
-  it.each(["list", "save", "mode"] as const)("memory evicts immediately after an in-flight %s settles under a rotated epoch", async action => {
-    let epoch = 0; const client = Object.assign(memoryClient(), { currentAuthEpoch: () => epoch });
-    const pending = deferred<void>(), onAuthLost = vi.fn(), onMemoryChanged = vi.fn(), onMemoryModeChanged = vi.fn();
-    render(memoryDisplay(client, { onAuthLost, onMemoryChanged, onMemoryModeChanged })); await settle(); await click("修改正文后确认");
-    if (action === "list") { client.listMemories.mockImplementationOnce(async () => { await pending.promise; return { items: [memory()], limit: 100, offset: 0, hasMore: false }; }); await click("刷新记忆"); }
-    if (action === "save") { client.editMemory.mockImplementationOnce(async () => { await pending.promise; return memory(); }); await click("保存修改并确认"); }
-    if (action === "mode") {
-      client.setSessionMemoryMode.mockImplementationOnce(async () => { await pending.promise; return { sessionId: "session-1", memoryMode: "auto_commit_with_undo", consentVersion: "test" }; });
-      await click("切换为自动写入（可一键撤销）"); fireEvent.click(screen.getByRole("checkbox")); await click("确认启用自动写入");
-    }
-    epoch++; await act(async () => pending.resolve());
-    expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByLabelText("记忆正文")).toBeNull(); expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByText("访问已停止，当前记忆列表已清空。")).toBeTruthy(); expect(onAuthLost).toHaveBeenCalledOnce();
-    expect(onMemoryChanged).not.toHaveBeenCalled(); expect(onMemoryModeChanged).not.toHaveBeenCalled();
-  });
-});
-
-describe("R2 finding 2: reconciliation quarantines inaccessible memories", () => {
-  it.each([[410, "report_archived"], [410, "source_deleted"], [404, "not_found"]] as const)("%s %s cannot be undone by stale list responses or filter changes", async (status, code) => {
-    const client = memoryClient(); client.confirmMemory.mockRejectedValueOnce(new AgentApiError("private detail", code, status));
-    render(memoryDisplay(client)); await settle(); await click("确认");
-    expect(client.listMemories).toHaveBeenCalledTimes(2);
-    for (let n = 0; n < 2; n++) {
-      expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByText("report:r1")).toBeNull();
-      await click("刷新记忆");
-    }
-    fireEvent.change(screen.getByLabelText("状态"), { target: { value: "proposed" } }); await settle();
-    expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-    // Even a newer version of a permanently deleted identity must stay quarantined.
-    client.listMemories.mockResolvedValue({ items: [memory({ version: 9, body: "NEW BUT INACCESSIBLE" })], limit: 100, offset: 0, hasMore: false });
-    await click("刷新记忆"); expect(screen.queryByText("NEW BUT INACCESSIBLE")).toBeNull();
-  });
-
-  it.each(["version", "state", "retracted"] as const)("state_conflict hides the stale record until its %s changes", async change => {
-    const item = memory({ version: 3 }), client = memoryClient([item]);
-    const reconciliation = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>();
-    render(memoryDisplay(client)); await settle(); await click("修改正文后确认");
-    client.editMemory.mockRejectedValueOnce(new AgentApiError("private detail", "state_conflict", 409)); client.listMemories.mockReturnValueOnce(reconciliation.promise);
-    await click("保存修改并确认");
-    expect(screen.queryByText(item.body)).toBeNull(); expect(screen.queryByText("report:r1")).toBeNull(); expect(screen.queryByLabelText("记忆正文")).toBeNull();
-    await act(async () => reconciliation.resolve({ items: [item], limit: 100, offset: 0, hasMore: false }));
-    expect(screen.queryByText(item.body)).toBeNull();
-    client.listMemories.mockResolvedValue({ items: [{ ...item, version: 2 }], limit: 100, offset: 0, hasMore: false });
-    await click("刷新记忆"); expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-    const updated = memory({ version: change === "version" ? 4 : 3, body: "AUTHORITATIVE BODY", sourceRefs: ["authoritative-source"],
-      ...(change === "state" ? { state: "committed", status: "confirmed" } : change === "retracted" ? { state: "retracted", status: "retracted", deletedAt: new Date(NOW).toISOString() } : {}) });
-    client.listMemories.mockResolvedValue({ items: [updated], limit: 100, offset: 0, hasMore: false });
-    if (change === "retracted") { fireEvent.change(screen.getByLabelText("状态"), { target: { value: "retracted" } }); await settle(); }
-    else await click("刷新记忆");
-    expect(screen.getByRole("article", { name: "个人私有记忆" })).toBeTruthy();
-    if (change === "retracted") { expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(screen.queryByText(updated.body)).toBeNull(); expect(screen.queryByText("authoritative-source")).toBeNull(); }
-    else { expect(screen.getByText(updated.body)).toBeTruthy(); expect(screen.getByText("authoritative-source")).toBeTruthy(); }
-  });
 });
 
 describe("R2 finding 3: same-ID prop refresh cannot swallow permanent unavailability", () => {
@@ -1355,82 +1237,6 @@ describe("R3 finding 1: memory watermarks and retracted barriers are monotonic",
     client.listMemories.mockResolvedValue(page); await click("刷新记忆"); expectSuppressed();
   });
 
-  it.each(["retracted", "deletedAt"] as const)("conflict reconciliation latches a %s tombstone against every later stale refresh", async marker => {
-    const item = memory({ state: "committed", status: "confirmed", version: 3 }), client = memoryClient([item]);
-    const view = render(memoryDisplay(client)); await settle();
-    client.deleteMemory.mockRejectedValueOnce(new AgentApiError("PRIVATE CONFLICT", "state_conflict", 409));
-    const tombstone = memory({ version: 4, body: "TOMBSTONE BODY", sourceRefs: ["tombstone-source"],
-      ...(marker === "retracted" ? { state: "retracted", status: "retracted" } : { deletedAt: new Date(NOW).toISOString() }) });
-    client.listMemories.mockResolvedValueOnce({ items: [tombstone], limit: 100, offset: 0, hasMore: false });
-    await click("一键撤销");
-    for (const version of [3, 5]) {
-      client.listMemories.mockResolvedValue({ items: [memory({ version, body: "STALE BODY", sourceRefs: ["stale-source"] })], limit: 100, offset: 0, hasMore: false });
-      await click("刷新记忆"); expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-      fireEvent.change(screen.getByLabelText("状态"), { target: { value: "retracted" } }); await settle();
-      expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(screen.getByText("v4")).toBeTruthy();
-      expect(within(screen.getByRole("article", { name: "个人私有记忆" })).queryAllByRole("button")).toHaveLength(0);
-      for (const value of [item.body, "report:r1", tombstone.body, "tombstone-source", "STALE BODY", "stale-source"]) expect(view.container.textContent).not.toContain(value);
-      fireEvent.change(screen.getByLabelText("状态"), { target: { value: "" } }); await settle();
-      fireEvent.change(screen.getByLabelText("来源项目"), { target: { value: "all" } }); await settle();
-      expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-    }
-  });
-
-  it.each((["list", "mutation"] as const).flatMap(origin => ([
-    { state: "committed", version: 4 }, { state: "proposed", version: 4 }, { state: "proposed", version: 6 },
-  ] as const).map(stale => ({ origin, ...stale }))))("$origin committed/v5 watermark suppresses $state/v$version without a conflict", async ({ origin, ...stale }) => {
-    const client = memoryClient([memory(origin === "list" ? { state: "committed", status: "confirmed", version: 5 } : { version: 3 })]);
-    const view = render(memoryDisplay(client)); await settle();
-    if (origin === "mutation") {
-      client.confirmMemory.mockResolvedValueOnce(memory({ state: "committed", status: "confirmed", version: 5 })); await click("确认");
-    }
-    expect(screen.getByText("v5")).toBeTruthy();
-    client.listMemories.mockResolvedValue({ items: [memory({ ...stale, body: "REGRESSED BODY", sourceRefs: ["regressed-source"] })], limit: 100, offset: 0, hasMore: false });
-    await click("刷新记忆");
-    expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-    expect(view.container.textContent).not.toContain("REGRESSED BODY"); expect(view.container.textContent).not.toContain("regressed-source");
-    client.listMemories.mockResolvedValue({ items: [memory({ state: "committed", status: "confirmed", version: 6, body: "FORWARD BODY" })], limit: 100, offset: 0, hasMore: false });
-    await click("刷新记忆"); expect(screen.getByText("FORWARD BODY")).toBeTruthy();
-  });
-
-  it.each(["reject", "undo", "deletedAt", "delete"] as const)("%s mutation permanently blocks later live snapshots", async action => {
-    const item = memory(action === "undo" || action === "delete" ? { state: "committed", status: "confirmed", version: 7 } : { version: 7 });
-    const client = memoryClient([item]), onMemoryChanged = vi.fn(), view = render(memoryDisplay(client, { onMemoryChanged })); await settle();
-    if (action === "deletedAt") client.confirmMemory.mockResolvedValueOnce(memory({ version: 2, deletedAt: new Date(NOW).toISOString() }));
-    await click({ reject: "拒绝", undo: "一键撤销", deletedAt: "确认", delete: "删除" }[action]);
-    expect(onMemoryChanged).toHaveBeenCalledWith(expect.objectContaining({ state: "retracted", status: "retracted", body: "", sourceRefs: [] }), action === "deletedAt" ? "confirm" : action === "undo" ? "delete" : action);
-    client.listMemories.mockResolvedValue({ items: [memory({ version: 99, body: "RESURRECTED BODY", sourceRefs: ["resurrected-source"] })], limit: 100, offset: 0, hasMore: false });
-    await click("刷新记忆"); expect(screen.queryByRole("article", { name: "个人私有记忆" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("状态"), { target: { value: "retracted" } }); await settle();
-    expect(screen.queryByText("已撤销并清除索引") !== null).toBe(action !== "delete" && action !== "undo");
-    if (action !== "delete" && action !== "undo") expect(screen.getByText("v7")).toBeTruthy();
-    expect(view.container.textContent).not.toContain("RESURRECTED BODY"); expect(view.container.textContent).not.toContain("resurrected-source");
-    expect(view.container.textContent).not.toContain(item.body); expect(view.container.textContent).not.toContain("report:r1");
-  });
-
-  it.each(["resolve", "reject"] as const)("a list tombstone redacts immediately while a later page waits and then %ss", async outcome => {
-    const client = memoryClient([memory({ state: "committed", status: "confirmed", version: 9 })]);
-    render(memoryDisplay(client)); await settle(); await click("编辑正文");
-    const pending = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>();
-    client.listMemories.mockResolvedValueOnce({ items: [memory({ state: "retracted", status: "retracted", version: 4 })], limit: 100, offset: 0, hasMore: true }).mockReturnValueOnce(pending.promise);
-    await click("刷新记忆");
-    expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByText("report:r1")).toBeNull(); expect(screen.queryByLabelText("记忆正文")).toBeNull();
-    await act(async () => outcome === "resolve"
-      ? pending.resolve({ items: [memory({ version: 10 })], limit: 100, offset: 1, hasMore: false })
-      : pending.reject(new Error("second page failed")));
-    fireEvent.change(screen.getByLabelText("状态"), { target: { value: "retracted" } }); await settle();
-    expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(screen.getByText("v9")).toBeTruthy();
-    expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByText("report:r1")).toBeNull();
-  });
-
-  it.each(["session", "study", "api", "unmount"] as const)("a new %s scope resets the guards", async change => {
-    const client = memoryClient(), view = render(memoryDisplay(client)); await settle(); await click("拒绝");
-    await click("刷新记忆"); expect(screen.queryByText("记忆正文 ONE")).toBeNull();
-    if (change === "unmount") view.rerender(memoryDisplay(client, { open: false }));
-    view.rerender(memoryDisplay(change === "api" ? memoryClient() : client,
-      change === "session" ? { sessionId: "session-2" } : change === "study" ? { studyId: "s2" } : {}));
-    await settle(); expect(screen.getByText("记忆正文 ONE")).toBeTruthy(); expect(screen.getByText("report:r1")).toBeTruthy();
-  });
 });
 
 describe("R3 findings 2 and 3: proposal unavailability and request ownership are independent", () => {
@@ -1860,7 +1666,6 @@ describe("R2 finding 7: completed request scopes release controllers and listene
   });
 });
 
-
 describe("bundled topic report selection normalization", () => {
   it.each(["exact=discard", "pre=%ZZ", "suf=%FF", "%ZZ=discard", "%FF=discard", "exact=a=b", "pre", "%65xact=discard"])("preserves positions while discarding legacy context: %s", context => {
     const anchor = "wb-sel:v1?ptr=%2Fsections%2F0%2Fparagraphs%2F0&s=1&e=3";
@@ -1910,5 +1715,83 @@ describe("bundled topic report selection normalization", () => {
       const target = buildReportTargetPayload({ reportId: "r1", sectionId: "/methodology", blockPointer: pointer, selectors: [{ type: "TextPositionSelector", start: 0, end: 3 }] });
       expect(normalizeReportTargetForWrite(target).anchor).toBe("/methodology");
     }
+  });
+});
+
+
+describe("memory modal isolation ownership", () => {
+  it.each(["attribute", "property"])("preserves foreign %s locks and restores only acquired background state", async kind => {
+    const background = document.createElement("div"), foreign = document.createElement("div");
+    background.setAttribute("aria-hidden", "false"); foreign.setAttribute("aria-hidden", "false");
+    if (kind === "attribute") foreign.setAttribute("inert", "existing-owner");
+    else foreign.inert = true;
+    document.body.append(background, foreign);
+    try {
+      const view = render(<StrictMode>{memoryDisplay(memoryClient())}</StrictMode>); await settle();
+      expect(background.hasAttribute("inert")).toBe(true); expect(background.getAttribute("aria-hidden")).toBe("true");
+      expect(foreign.getAttribute("aria-hidden")).toBe("false");
+      view.unmount();
+      expect(background.hasAttribute("inert")).toBe(false); expect(background.getAttribute("aria-hidden")).toBe("false");
+      if (kind === "attribute") expect(foreign.getAttribute("inert")).toBe("existing-owner");
+      else expect(foreign.inert).toBe(true);
+      expect(foreign.getAttribute("aria-hidden")).toBe("false");
+    } finally { background.remove(); foreign.remove(); }
+  });
+});
+
+describe("silent memory privacy and race boundaries", () => {
+  it("does not offer proposal confirmation or a mode switch", async () => {
+    const client = memoryClient([memory(), memory({ memoryId: "pending", body: "UNSAVED", state: "proposed", status: "proposed" })]);
+    render(memoryDisplay(client)); await settle(); expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.queryByText("UNSAVED")).toBeNull(); expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "确认" })).toBeNull(); expect(client.setSessionMemoryMode).not.toHaveBeenCalled();
+  });
+  it.each(["list", "edit", "delete"] as const)("client rotation aborts %s and discards its late receipt", async action => {
+    const client = memoryClient(), pending = deferred<void>(), onMemoryChanged = vi.fn();
+    const view = render(memoryDisplay(client, { onMemoryChanged })); await settle();
+    let signal: AbortSignal;
+    if (action === "list") { client.listMemories.mockImplementationOnce(async (_filter, s) => { signal = s!; await pending.promise; return { items: [memory({ body: "LATE PRIVATE" })], limit: 100, offset: 0, hasMore: false }; }); await click("刷新记忆"); }
+    if (action === "edit") { client.editMemory.mockImplementationOnce(async (_id, _body, s) => { signal = s!; await pending.promise; return memory({ body: "LATE PRIVATE" }); }); await click("编辑正文"); await click("保存修改"); }
+    if (action === "delete") { client.deleteMemory.mockImplementationOnce(async (_id, s) => { signal = s!; await pending.promise; return memory({ state: "retracted", status: "retracted" }); }); await click("删除"); }
+    const next = memoryClient([memory({ memoryId: "new", body: "NEW OWNER" })]); view.rerender(memoryDisplay(next, { onMemoryChanged }));
+    expect(signal!.aborted).toBe(true); await act(async () => pending.resolve()); await settle();
+    expect(screen.getByText("NEW OWNER")).toBeTruthy(); expect(screen.queryByText("LATE PRIVATE")).toBeNull(); expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(onMemoryChanged).not.toHaveBeenCalled();
+  });
+  it.each(["save", "edit", "delete", "refresh"] as const)("checks live authorization before %s", async action => {
+    let epoch = 0; const client = Object.assign(memoryClient(), { currentAuthEpoch: () => epoch }), onAuthLost = vi.fn();
+    const view = render(memoryDisplay(client, { onAuthLost })); await settle(); await click("编辑正文");
+    fireEvent.change(screen.getByLabelText("记忆正文"), { target: { value: "PRIVATE DRAFT" } }); epoch++;
+    fireEvent.click(screen.getByRole("button", { name: { save: "保存修改", edit: "编辑正文", delete: "删除", refresh: "刷新记忆" }[action] }));
+    expect(screen.getByText("访问已停止，当前记忆列表已清空。")).toBeTruthy(); expect(view.container.textContent).not.toContain("PRIVATE DRAFT"); expect(view.container.textContent).not.toContain("report:r1");
+    expect(client.editMemory).not.toHaveBeenCalled(); expect(client.deleteMemory).not.toHaveBeenCalled(); expect(onAuthLost).toHaveBeenCalledOnce();
+  });
+  it.each(["list", "save", "delete"] as const)("evicts private state if auth changes while %s is pending", async action => {
+    let epoch = 0; const client = Object.assign(memoryClient(), { currentAuthEpoch: () => epoch }), pending = deferred<void>(), onAuthLost = vi.fn(), onMemoryChanged = vi.fn();
+    render(memoryDisplay(client, { onAuthLost, onMemoryChanged })); await settle();
+    if (action === "list") { client.listMemories.mockImplementationOnce(async () => { await pending.promise; return { items: [memory()], limit: 100, offset: 0, hasMore: false }; }); await click("刷新记忆"); }
+    if (action === "save") { client.editMemory.mockImplementationOnce(async () => { await pending.promise; return memory(); }); await click("编辑正文"); await click("保存修改"); }
+    if (action === "delete") { client.deleteMemory.mockImplementationOnce(async () => { await pending.promise; return memory({ state: "retracted", status: "retracted" }); }); await click("删除"); }
+    epoch++; await act(async () => pending.resolve()); expect(screen.queryByText("记忆正文 ONE")).toBeNull(); expect(screen.queryByText("report:r1")).toBeNull(); expect(onAuthLost).toHaveBeenCalledOnce(); expect(onMemoryChanged).not.toHaveBeenCalled();
+  });
+  it.each(["retracted", "deletedAt"] as const)("a %s tombstone stays hidden after higher-version stale lists", async marker => {
+    const client = memoryClient(), view = render(memoryDisplay(client)); await settle();
+    client.listMemories.mockResolvedValueOnce({ items: [memory(marker === "retracted" ? { state: "retracted", status: "retracted" } : { deletedAt: new Date(NOW).toISOString() })], limit: 100, offset: 0, hasMore: false });
+    await click("刷新记忆"); client.listMemories.mockResolvedValue({ items: [memory({ version: 99 })], limit: 100, offset: 0, hasMore: false });
+    await click("刷新记忆"); fireEvent.change(screen.getByLabelText("类型"), { target: { value: "conclusion" } }); await settle();
+    expect(screen.queryByRole("article")).toBeNull(); expect(view.container.textContent).not.toContain("记忆正文 ONE"); expect(view.container.textContent).not.toContain("report:r1"); expect(screen.queryByLabelText("状态")).toBeNull();
+  });
+  it.each(["list", "edit"] as const)("preserves committed version watermarks from %s", async origin => {
+    const client = memoryClient([memory({ version: origin === "list" ? 5 : 3 })]); render(memoryDisplay(client)); await settle();
+    if (origin === "edit") { client.editMemory.mockResolvedValue(memory({ version: 5 })); await click("编辑正文"); await click("保存修改"); }
+    for (const item of [memory({ version: 4 }), memory({ version: 6, state: "proposed", status: "proposed" })]) { client.listMemories.mockResolvedValue({ items: [item], limit: 100, offset: 0, hasMore: false }); await click("刷新记忆"); expect(screen.queryByRole("article")).toBeNull(); }
+    client.listMemories.mockResolvedValue({ items: [memory({ version: 7, body: "NEWER" })], limit: 100, offset: 0, hasMore: false }); await click("刷新记忆"); expect(screen.getByText("NEWER")).toBeTruthy();
+  });
+  it.each(["search", "type", "event"] as const)("a %s refresh cancels old list pages", async reason => {
+    const client = memoryClient(), pending = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>(), view = render(memoryDisplay(client)); await settle();
+    client.listMemories.mockReturnValueOnce(pending.promise); await click("刷新记忆"); const signal = client.listMemories.mock.calls.at(-1)![1]!;
+    if (reason === "search") fireEvent.change(screen.getByLabelText("搜索记忆"), { target: { value: "new" } });
+    if (reason === "type") fireEvent.change(screen.getByLabelText("类型"), { target: { value: "preference" } });
+    if (reason === "event") view.rerender(memoryDisplay(client, { refreshKey: 1 }));
+    await settle(); expect(signal.aborted).toBe(true); await act(async () => pending.resolve({ items: [memory({ body: "STALE PAGE" })], limit: 100, offset: 0, hasMore: false })); expect(screen.queryByText("STALE PAGE")).toBeNull();
   });
 });

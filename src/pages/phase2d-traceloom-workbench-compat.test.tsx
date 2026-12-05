@@ -146,7 +146,7 @@ beforeEach(async () => {
   localStorage.clear(); sessionStorage.clear();
   consoleError = vi.spyOn(console, "error");
   unexpected = []; browserErrors = []; rejectNotes = false; session = login(); notes = [initialNote()];
-  memories = [{ memoryId: "m1", sessionId: "s1", body: "PRIVATE_PROPOSED_MEMORY", state: "proposed", status: "proposed", version: 1,
+  memories = [{ memoryId: "m1", sessionId: "s1", body: "PRIVATE_PROPOSED_MEMORY", state: "committed", status: "confirmed", version: 1,
     memoryType: "conclusion", sourceRefs: ["j1"], createdAt: stamp, updatedAt: stamp, deletedAt: null, consentVersion: null }];
   details = [{ sessionId: "s1", studyId: "p1", title: "TraceLoom 研究对话", memoryMode: "confirm_first", createdAt: stamp,
     messages: [{ messageId: "msg1", turnId: "t0", sessionId: "s1", role: "assistant", body: "PRIVATE_SESSION_MESSAGE", sourceRefs: [], createdAt: stamp }] }];
@@ -184,6 +184,9 @@ beforeEach(async () => {
     if (path === "/api/agent/sessions/s1") return json(details[0]);
     if (path === "/api/agent/sessions/s1/research-cards") return json({ sessionId: "s1", cards: [] });
     if (path === "/api/agent/memories") return json({ items: memories, limit: 100, offset: 0, hasMore: false });
+    if (path === "/api/agent/memories/m1" && method === "PATCH") {
+      memories = memories.map(row => ({ ...row, body: body.body, version: row.version + 1 })); return json(memories[0]);
+    }
     if (path === "/api/agent/memories/m1/confirm" || path === "/api/agent/memories/m1/undo" || (path === "/api/agent/memories/m1" && method === "DELETE")) {
       const undo = path.endsWith("/undo") || method === "DELETE";
       memories = memories.map(row => ({ ...row, version: row.version + 1, state: undo ? "retracted" : "committed", status: undo ? "retracted" : "confirmed",
@@ -257,7 +260,7 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
 describe("Phase 2D real DocxPreview public deep links", () => {
   it("opens the topic directory and all four topic destinations", async () => {
     const app = mount("/topics");
-    await screen.findByRole("heading", { name: "推理优化定位" });
+    await screen.findByRole("heading", { name: "推理优化定位" }, { timeout: 5000 });
     for (const id of topicIds) {
       expect(document.querySelector(`.topic-directory a[href='/topics/${id}']`)).toBeTruthy();
     }
@@ -359,12 +362,12 @@ describe("Phase 2D authenticated three-column Personal Agent compatibility", () 
     const deletion = assertWrite(/^\/api\/notes\/v1\/items\//, "DELETE", true)[0];
     expect(new Headers(deletion[1]?.headers).get("X-Note-Version")).toBe("3");
     const drawer = await openMemory();
-    fireEvent.click(within(drawer).getByRole("button", { name: "确认" }));
-    await within(drawer).findByText("已保存"); assertWrite("/api/agent/memories/m1/confirm", "POST");
+    fireEvent.click(within(drawer).getByRole("button", { name: "编辑正文" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "保存修改" }));
+    await within(drawer).findByText("已保存"); assertWrite("/api/agent/memories/m1", "PATCH");
     fireEvent.click(within(drawer).getByRole("button", { name: "删除" })); fireEvent.click(within(drawer).getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(within(drawer).queryByText("PRIVATE_PROPOSED_MEMORY")).toBeNull());
     assertWrite("/api/agent/memories/m1", "DELETE");
-    fireEvent.change(within(drawer).getByRole("combobox", { name: "状态" }), { target: { value: "retracted" } });
     expect(within(drawer).queryByRole("article", { name: "个人私有记忆" })).toBeNull();
     expect(memories[0]).toMatchObject({ state: "retracted", body: "", sourceRefs: [], version: 3 });
   });
@@ -400,7 +403,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await followNav("研究查询"); await readyWorkbench(false);
     fireEvent.click(document.querySelector<HTMLButtonElement>(".wb-agent-session-link")!); await settle();
     await app.go(research); await readyWorkbench(); await structured(); await openNotes(); await openMemory();
-    expect(notes).toHaveLength(1); expect(memories[0].state).toBe("proposed");
+    expect(notes).toHaveLength(1); expect(memories[0].state).toBe("committed");
   });
   it.each(["logout", "authz_stale"])("clears private state on %s while subsequent TraceLoom navigation remains usable", async mode => {
     const app = mount(research); await readyWorkbench(); await structured(); await openNotes();

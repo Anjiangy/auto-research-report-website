@@ -122,7 +122,9 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
     finally { if (mounted.current) setProjectBusy(false); }
   }
   const isNew = !selected && !overview && !invalid;
-  const visible = current && current.id === selected ? [current, ...items.filter(item => item.id !== selected)] : items;
+  // A late detail refresh may enrich a search hit, but cannot add a filtered-out row.
+  const showCurrent = current && current.id === selected && (!search || items.some(item => item.id === selected));
+  const visible = showCurrent ? [current, ...items.filter(item => item.id !== selected)] : items;
   function row(item: Conversation) { return <WorkbenchStudyCard key={item.id} compact conversation legacy={item.legacy} api={conversationApi} study={item} latestJob={item.latestJob} operation={operations[item.id]}
     available={available} selected={!overview && selected === item.id} onChoose={() => choose(item.id)} onChanged={change} onDeleted={conversationDeleted} />; }
   const draftRow = <li className="wb-new-conversation"><button aria-current="page" onClick={() => setMobileList(false)}><span>新对话</span><WorkbenchConversationStatus /></button></li>;

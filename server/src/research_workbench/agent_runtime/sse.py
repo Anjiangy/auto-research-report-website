@@ -102,7 +102,7 @@ MAX_FRAME_BYTES = 65_536
 REPLAY_SECONDS = 600.0
 REPLAY_EVENTS = 1000
 DEFAULT_SETTINGS = dict(
-    use_reports=True, use_notes=True, use_global_memory=False, use_public_daily=True
+    use_reports=True, use_notes=True, use_global_memory=True, use_public_daily=True
 )
 
 
@@ -444,6 +444,11 @@ class EventJournal:
                         raise ValueError("disabled source")
                     if kind == "memory" and not settings["use_global_memory"]:
                         raise ValueError("disabled memory")
+                    if kind == "memory":
+                        from ..agent_storage.memory_records import meta_readable
+
+                        if not meta_readable(db, identity, session["study_id"]):
+                            raise ValueError("unavailable memory scope")
                     if (
                         source is not None
                         and kind != "memory"
@@ -530,7 +535,17 @@ class EventJournal:
             db=db,
         )
 
-    def append(self, owner, turn_id, event_type, payload, *, source_ids=(), retained_source_ids=()):
+    def append(
+        self,
+        owner,
+        turn_id,
+        event_type,
+        payload,
+        *,
+        source_ids=(),
+        retained_source_ids=(),
+        _memory_completion=False,
+    ):
         validate_event(event_type, payload)
         with self.kb_store.transaction(owner) as db:
             row = db.execute(
@@ -544,6 +559,10 @@ class EventJournal:
                 event_type == "turn.completed"
                 and meta.get("completionPending") is True
                 and row[0] == payload["status"]
+                or _memory_completion
+                and row[0] == "completed"
+                and event_type == "memory.updated"
+                and meta.get("answerPersisted") is True
             ):
                 raise fail("idempotency_conflict")
             if db.execute(

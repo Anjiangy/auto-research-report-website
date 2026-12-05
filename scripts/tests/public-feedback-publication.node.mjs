@@ -52,7 +52,7 @@ test("new topic, edited quote, stale build, and immutable previous feedback link
     return JSON.parse(await readFile(join(dir, "public/feedback-pages/index.json"), "utf8"))[route];
   }
   try {
-    for (const path of ["src", "schemas", "public", "topics", "data/group-research/inference-stage-mapping.v1.json", "index.html", "vite.config.ts", "package-lock.json", "package.json"])
+    for (const path of ["src", "schemas", "public", "topics", "workloads", "data/group-research/inference-stage-mapping.v1.json", "index.html", "vite.config.ts", "package-lock.json", "package.json"])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
@@ -86,7 +86,16 @@ test("new topic, edited quote, stale build, and immutable previous feedback link
     const origin = "http://127.0.0.1:" + server.httpServer.address().port;
     browser = await chromium.launch(process.env.FEEDBACK_CHROMIUM
       ? { executablePath: process.env.FEEDBACK_CHROMIUM } : process.platform === "win32" ? { channel: "msedge" } : {});
-    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const context = await browser.newContext();
+    // This test verifies the copied versioned URL and its replay, not OS clipboard
+    // permissions/focus. Keep it deterministic in headless Windows and Linux.
+    await context.addInitScript(() => {
+      let copied = "";
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async text => { copied = text; },
+        readText: async () => copied,
+      } });
+    });
     await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const page = await context.newPage();
     async function select(text, version) {
