@@ -11,6 +11,8 @@ import base64
 import fcntl
 import hashlib
 import hmac
+import importlib
+import importlib.util
 import inspect
 import json
 import math
@@ -18,6 +20,8 @@ import os
 import re
 import secrets
 import stat
+import sys
+import threading
 from contextlib import contextmanager
 from time import time
 from uuid import uuid4
@@ -46,6 +50,7 @@ from ..agent_storage.user_kb_store import (
 from ..auth.security import check_csrf, check_local_origin, cookie
 from ..public_content_source import SourceResolutionError, is_public_selection
 from .hmac_auth import normalize_clock
+from .rate_limit import BoundedRateLimiter, NotesSecurityLimits
 from .validation import (
     MAX_SAFE_INTEGER,
     NotesError,
@@ -62,6 +67,19 @@ from .validation import (
 
 PREFIX = "@notes-v1:"
 WRITING_ROLES = frozenset({"researcher", "maintainer", "admin"})
+
+
+def _revocation_log():
+    name = "research_workbench.agent_storage.revocation_log"
+    # Only the exact, not-yet-merged module may be absent. A present module
+    # with broken dependencies or an incomplete API must stop the transaction.
+    if name not in sys.modules and importlib.util.find_spec(name) is None:
+        return None
+    module = importlib.import_module(name)
+    for export in ("record_revocation", "note_revocation_identity"):
+        if not callable(getattr(module, export)):
+            raise ImportError("invalid revocation log API")
+    return module
 
 
 def _hash(value):
@@ -150,6 +168,10 @@ class NotesService:
         research_store=None,
         auth_config=None,
         clock=time,
+        limits=None,
+        pat_rate_limiter=None,
+        pat_invalid_rate_limiter=None,
+        revocation_recorder=None,
     ):
         self.member_dependency = member_dependency
         self.control = control_store
@@ -158,6 +180,27 @@ class NotesService:
         self.auth_config = auth_config
         self.clock = normalize_clock(clock)
         self.public_source_resolver = None
+        self.limits = limits or NotesSecurityLimits()
+        self.pat_rate_limiter = (
+            pat_rate_limiter
+            if pat_rate_limiter is not None
+            else BoundedRateLimiter(
+                limit_per_window=self.limits.pat_rate_limit_per_minute,
+                max_buckets=self.limits.max_rate_buckets,
+                clock=self.clock,
+            )
+        )
+        self.pat_invalid_rate_limiter = (
+            pat_invalid_rate_limiter
+            if pat_invalid_rate_limiter is not None
+            else BoundedRateLimiter(
+                limit_per_window=self.limits.pat_invalid_rate_limit_per_minute,
+                max_buckets=self.limits.max_rate_buckets,
+                clock=self.clock,
+            )
+        )
+        self._pat_rate_lock = threading.Lock()
+        self.revocation_recorder = revocation_recorder
         self._receipt_mac_key = _receipt_mac_key(kb_store, auth_config)
         with self._research_connection() as db:
             install_catalog_tracking(db)
@@ -218,9 +261,10 @@ class NotesService:
         if authorization is not None:
             if session_only:
                 raise NotesError(403, "forbidden")
-            if not re.fullmatch(r"Bearer wb_pat_[0-9a-f]{12}_[A-Za-z0-9_-]{43}", authorization):
-                raise NotesError(401, "unauthenticated")
+            if not authorization.startswith("Bearer "):
+                await run_in_threadpool(self._invalid_pat, "malformed")
             member = await run_in_threadpool(self._pat, authorization[7:], request.method)
+            await run_in_threadpool(self._consume_pat_limits, member)
         else:
             if not sessions:
                 raise NotesError(401, "unauthenticated")
@@ -237,11 +281,66 @@ class NotesService:
                 check_csrf(request, config, token)
         return await run_in_threadpool(self.current_member, member, writing=request.method == "PUT")
 
+    def _invalid_pat(self, bucket):
+        allowed, retry = self.pat_invalid_rate_limiter.check_and_consume(bucket)
+        if not allowed:
+            raise NotesError(429, "rate_limited", retry_after=retry)
+        raise NotesError(401, "unauthenticated")
+
+    def _consume_pat_limits(self, member):
+        keys = ("token:" + member["token_id"], "owner:" + member["user_id"])
+        with self._pat_rate_lock:
+            consume_many = getattr(self.pat_rate_limiter, "check_many_and_consume", None)
+            if consume_many is not None:
+                allowed, retry = consume_many(keys)
+                if not allowed:
+                    raise NotesError(429, "rate_limited", retry_after=retry)
+            else:
+                for key in keys:
+                    allowed, retry = self.pat_rate_limiter.check_only(key)
+                    if not allowed:
+                        raise NotesError(429, "rate_limited", retry_after=retry)
+                for key in keys:
+                    allowed, retry = self.pat_rate_limiter.check_and_consume(key)
+                    if not allowed:
+                        raise NotesError(429, "rate_limited", retry_after=retry)
+
+    def record_bypass_revocation(self, *, kind, owner_user_id, target_id, min_version=1):
+        """Record erasures that bypass the storage layer's public deletion methods."""
+        recorder = self.revocation_recorder
+        identity_keyword = "target_id"
+        if recorder is None:
+            module = _revocation_log()
+            if module is None:
+                return
+            recorder = module.record_revocation
+        else:
+            # Accept the older identity keyword without retrying a recorder that
+            # may already have appended a durable record before raising.
+            parameters = inspect.signature(recorder).parameters
+            if "target_id" not in parameters and "object_id" in parameters:
+                identity_keyword = "object_id"
+        recorder(
+            self.kb.data_dir,
+            kind=kind,
+            owner_user_id=owner_user_id,
+            **{identity_keyword: target_id},
+            min_version=min_version,
+            identity_aliases=(),
+            revocation_dir=getattr(self.kb, "revocation_dir", None)
+            or getattr(self.auth_config, "revocation_dir", None),
+            now_ns=None,
+        )
+
     def _pat(self, token, method):
         scope = "notes:write" if method in {"PUT", "DELETE"} else "notes:read"
         match = re.fullmatch(r"wb_pat_([0-9a-f]{12})_([A-Za-z0-9_-]{43})", token)
+        bucket = match[1] if match else "malformed"
+        allowed, retry = self.pat_invalid_rate_limiter.check_only(bucket)
+        if not allowed:
+            raise NotesError(429, "rate_limited", retry_after=retry)
         if match is None:
-            raise NotesError(401, "unauthenticated")
+            self._invalid_pat(bucket)
         with self.control.connection() as db:
             # One read snapshot, using the store's constant-time verifier even
             # for unknown prefixes. Never reveal owner state before verification.
@@ -254,7 +353,7 @@ class NotesService:
                 or row["revoked_at"] is not None
                 or row["expires_at"] <= self.clock()
             ):
-                raise NotesError(401, "unauthenticated")
+                self._invalid_pat(bucket)
             member = db.execute(
                 "SELECT user_id,role,status,authz_version FROM wb_auth_members WHERE user_id=?",
                 (row["owner_user_id"],),
@@ -496,6 +595,8 @@ class NotesService:
         self.check_project(owner, event.get("projectId"))
         current = self._record(db, event["sourceApp"], event["externalNoteId"])
         for report in self._reports(db, event, current):
+            # Deleted/archived reports are valid owned targets. _commit records
+            # their terminal per-item outcomes; only unknown/foreign IDs fail here.
             self.report_state(owner, report, db)
 
     @staticmethod
@@ -524,7 +625,15 @@ class NotesService:
             (PREFIX + "dirty-note:" + record["noteId"],),
         )
 
-    def _barrier(self, db, event):
+    def _barrier(self, db, owner, event):
+        module = _revocation_log()
+        if module is None:
+            target_id = "note:" + _hash(json_bytes([event["sourceApp"], event["externalNoteId"]]))
+        else:
+            target_id = module.note_revocation_identity(event["sourceApp"], event["externalNoteId"])
+        self.record_bypass_revocation(
+            kind="note", owner_user_id=owner, target_id=target_id, min_version=event["version"]
+        )
         identity = self.kb._note_tombstone_id(event["sourceApp"], event["externalNoteId"])
         db.execute(
             "INSERT INTO kb_tombstones VALUES('note',?,?,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET permanently_blocked=1",
@@ -569,7 +678,34 @@ class NotesService:
             self.kb._redact_note_metadata(db, current["noteId"], self.clock())
             current.update(_get(db, _item_key(current["sourceApp"], current["externalNoteId"])))
 
-    def _commit(self, db, member, event, *, direct_delete=False, raw_event=None):
+    def _is_pull_redaction(self, db, current, event):
+        if event["operation"] != "upsert" or event["highlightText"]:
+            return False
+        row = db.execute(
+            "SELECT * FROM highlight_notes WHERE note_id=?", (current["noteId"],)
+        ).fetchone()
+        reports = self._reports(db, {}, current)
+        if row is None or row["deleted_at"] is not None or not reports:
+            return False
+        expected = self._archival_head_event(db, current, row)
+        if expected is None or datetime_parts(event["updatedAt"]) < datetime_parts(
+            current["updatedAt"]
+        ):
+            return False
+        expected["updatedAt"] = event["updatedAt"]
+        report_id = row["report_id"] or current.get("reportId") or sorted(reports)[0]
+        expected["target"] = sanitize_report_target(expected["target"], report_id=report_id)
+        # A trusted retention checkpoint can erase excerpts, never replace the
+        # user's note text, identity, project, or retained report location. Use
+        # the upsert semantics shared with ingestion: legacy report locations
+        # are canonicalized and deletedAt null is equivalent to its omission.
+        return self._semantic_digest(db, validate_note_event(expected)) == self._semantic_digest(
+            db, event
+        )
+
+    def _commit(
+        self, db, member, event, *, direct_delete=False, raw_event=None, trusted_retention=False
+    ):
         owner = member["user_id"]
         self.current_member(member, writing=event["operation"] == "upsert")
         if "target" in event:
@@ -579,16 +715,32 @@ class NotesService:
         digest = self._semantic_digest(db, event)
         if current and event["version"] < current["version"]:
             return self._outcome(event, current, "ignored_stale")
-        if current and event["version"] == current["version"]:
+        ceiling_retention = (
+            trusted_retention
+            and current
+            and current["operation"] == "upsert"
+            and event["version"] == current["version"] == MAX_SAFE_INTEGER
+        )
+        ceiling_delete = ceiling_retention and event["operation"] == "delete"
+        ceiling_redaction = (
+            ceiling_retention
+            and current.get("digest") != digest
+            and self._is_pull_redaction(db, current, event)
+        )
+        if (
+            current
+            and event["version"] == current["version"]
+            and not (ceiling_delete or ceiling_redaction)
+        ):
             same = current.get("digest") == digest and current["operation"] == event["operation"]
             same |= direct_delete and current["operation"] == "delete"
             return self._outcome(event, current, "duplicate" if same else "version_conflict")
         provenance = self._reports(db, event, current)
         report_states = [self.report_state(owner, rid, db) for rid in sorted(provenance)]
-        archived = any(report["archived"] for report in report_states)
+        archived = any(report["archived"] for report in report_states) or bool(ceiling_redaction)
         if any(report["deleted"] for report in report_states):
             if event["operation"] == "upsert":
-                self._barrier(db, event)
+                self._barrier(db, owner, event)
                 return self._outcome(event, current, "source_deleted")
         if event["operation"] == "upsert":
             tomb = db.execute(
@@ -615,6 +767,7 @@ class NotesService:
                     source_app=event["sourceApp"],
                     external_note_id=event["externalNoteId"],
                     version=event["version"],
+                    retention_delete=bool(ceiling_delete),
                 )
             else:
                 refs = []
@@ -659,17 +812,36 @@ class NotesService:
                         study_id=event.get("projectId"),
                         source_refs=refs,
                     )
-                result = self.kb.upsert_highlight_note(
-                    owner,
-                    source_app=event["sourceApp"],
-                    external_note_id=event["externalNoteId"],
-                    source_id=source_key,
-                    version=event["version"],
-                    highlight_text=event["highlightText"],
-                    note_markdown=event["noteMarkdown"],
-                    visibility=event["visibility"],
-                    note_id=note_id,
-                )
+                if ceiling_redaction:
+                    self.kb._redact_note_metadata(db, note_id, self.clock())
+                    db.execute(
+                        "UPDATE highlight_notes SET highlight_text='',source_archived=1,updated_at=? WHERE note_id=?",
+                        (self.clock(), note_id),
+                    )
+                    self.kb._delete_nodes(
+                        db,
+                        [
+                            row[0]
+                            for row in db.execute(
+                                "SELECT node_id FROM kb_nodes WHERE note_id=? AND retention_class='source_excerpt'",
+                                (note_id,),
+                            )
+                        ],
+                    )
+                    self.kb._bump(db)
+                    result = {"result_code": "updated"}
+                else:
+                    result = self.kb.upsert_highlight_note(
+                        owner,
+                        source_app=event["sourceApp"],
+                        external_note_id=event["externalNoteId"],
+                        source_id=source_key,
+                        version=event["version"],
+                        highlight_text=event["highlightText"],
+                        note_markdown=event["noteMarkdown"],
+                        visibility=event["visibility"],
+                        note_id=note_id,
+                    )
                 wire = {
                     key: value
                     for key, value in event.items()
@@ -694,7 +866,7 @@ class NotesService:
             db.execute(f"RELEASE {savepoint}")
             status = "version_conflict"
             if isinstance(error, SourceDeletedError):
-                self._barrier(db, event)
+                self._barrier(db, owner, event)
                 status = "source_deleted"
             elif isinstance(error, SourceArchivedError):
                 status = "report_archived"
@@ -882,6 +1054,250 @@ class NotesService:
                 409 if outcome["status"] == "version_conflict" else 410, outcome["errorCode"]
             )
         return response
+
+    @staticmethod
+    def _pull_key(kind, integration_id):
+        if kind not in {"state", "intent", "reconcile"}:
+            raise ValueError("invalid pull state kind")
+        return "pull-" + kind + ":" + _hash(integration_id)
+
+    def _read_pull(self, owner, integration_id, kind):
+        with self.kb.transaction(owner) as db:
+            return _get(db, self._pull_key(kind, integration_id))
+
+    def _write_pull(self, db, integration_id, kind, value):
+        key = self._pull_key(kind, integration_id)
+        if value is None:
+            db.execute("DELETE FROM note_sync_cursors WHERE source_app=?", (PREFIX + key,))
+        else:
+            _put(db, key, value, self.clock())
+
+    def read_pull_state(self, owner_user_id, integration_id):
+        return self._read_pull(owner_user_id, integration_id, "state") or {
+            "cursor": None,
+            "consecutive_failures": 0,
+            "next_retry_at": 0,
+            "last_success_at": None,
+            "last_error_code": None,
+        }
+
+    def write_pull_state(self, owner_user_id, integration_id, state):
+        with self.kb.transaction(owner_user_id) as db:
+            self._write_pull(db, integration_id, "state", state)
+
+    def read_pull_intent(self, owner_user_id, integration_id):
+        return self._read_pull(owner_user_id, integration_id, "intent")
+
+    def read_pull_reconciliation(self, owner_user_id, integration_id):
+        return self._read_pull(owner_user_id, integration_id, "reconcile")
+
+    def _pull_member(self, integration, owner):
+        with self.control.connection() as db:
+            row = db.execute(
+                "SELECT source_app,enabled FROM wb_external_integrations WHERE integration_id=?",
+                (integration.integration_id,),
+            ).fetchone()
+        if not row or not row["enabled"] or row["source_app"] != integration.source_app:
+            raise NotesError(401, "invalid_signature")
+        return self.resolve_identity(integration, {"kind": "workbench_user_id", "value": owner})
+
+    def start_pull_reconciliation(self, integration, owner_user_id):
+        member = self._pull_member(integration, owner_user_id)
+        with self.kb.transaction(owner_user_id) as db:
+            self.current_member(member)
+            baseline = {
+                _hash(row["external_note_id"]): row["version"]
+                for row in db.execute(
+                    "SELECT external_note_id,version FROM highlight_notes WHERE source_app=? AND deleted_at IS NULL",
+                    (integration.source_app,),
+                )
+            }
+            reconciliation = {
+                "scanId": uuid4().hex,
+                "scanCursor": None,
+                "sourceApp": integration.source_app,
+                "baseline": baseline,
+                "seen_hashes": [],
+                "pagesScanned": 0,
+            }
+            self._write_pull(db, integration.integration_id, "reconcile", reconciliation)
+            self._write_pull(db, integration.integration_id, "intent", None)
+            return reconciliation
+
+    def abort_pull_reconciliation(self, owner_user_id, integration_id):
+        with self.kb.transaction(owner_user_id) as db:
+            self._write_pull(db, integration_id, "reconcile", None)
+            self._write_pull(db, integration_id, "intent", None)
+            state = _get(db, self._pull_key("state", integration_id)) or {}
+            state["needs_reconciliation"] = True
+            self._write_pull(db, integration_id, "state", state)
+
+    def _finalize_pull_reconciliation(self, db, member, reconciliation):
+        source = reconciliation["sourceApp"]
+        seen = set(reconciliation["seen_hashes"])
+        baseline = reconciliation["baseline"]
+        rows = db.execute(
+            "SELECT external_note_id,version FROM highlight_notes WHERE source_app=? AND deleted_at IS NULL",
+            (source,),
+        ).fetchall()
+        deleted = 0
+        for row in rows:
+            digest = _hash(row["external_note_id"])
+            if digest in seen or baseline.get(digest) != row["version"]:
+                continue
+            current = self._record(db, source, row["external_note_id"])
+            if (
+                not current
+                or current["operation"] == "delete"
+                or current["version"] != baseline[digest]
+            ):
+                continue
+            stamp = max(
+                (iso_time(self.clock()), current["createdAt"], current["updatedAt"]),
+                key=datetime_parts,
+            )
+            event = {
+                "externalNoteId": current["externalNoteId"],
+                "sourceApp": source,
+                "version": min(MAX_SAFE_INTEGER, current["version"] + 1),
+                "operation": "delete",
+                "visibility": "private",
+                "createdAt": current["createdAt"],
+                "updatedAt": stamp,
+                "deletedAt": stamp,
+            }
+            result = self._commit(db, member, event, direct_delete=True, trusted_retention=True)
+            if result["status"] not in {"deleted", "duplicate"}:
+                raise NotesError(503, "storage_unavailable")
+            deleted += result["status"] == "deleted"
+        return deleted
+
+    def apply_pull_page(self, integration, owner_user_id, page, *, since_cursor=None, now=None):
+        """Durable, content-free intent, then atomic events/receipt/checkpoint.
+
+        A crash before the second transaction leaves the old cursor and intent.
+        An uncommitted retry may refresh its page; committed replays prove the MAC.
+        Only the final page of a full scan can sweep its unchanged baseline.
+        """
+        member = self._pull_member(integration, owner_user_id)
+        fields(
+            page,
+            ("identity", "events", "nextCursor", "hasMore"),
+            ("identity", "events", "nextCursor", "hasMore"),
+        )
+        require(page["identity"] == {"kind": "workbench_user_id", "value": owner_user_id})
+        require(isinstance(page["events"], list) and len(page["events"]) <= 100)
+        require(isinstance(page["nextCursor"], str) and 1 <= len(page["nextCursor"]) <= 4096)
+        require(type(page["hasMore"]) is bool)
+        events = [validate_note_event(event) for event in page["events"]]
+        require(all(event["sourceApp"] == integration.source_app for event in events))
+        stamp = self.clock() if now is None else now
+        integration_id = integration.integration_id
+        digest = _mac(self._receipt_mac_key, json_bytes(page))
+        with self.kb.transaction(owner_user_id) as db:
+            state = _get(db, self._pull_key("state", integration_id)) or {}
+            reconciliation = _get(db, self._pull_key("reconcile", integration_id))
+            scope = reconciliation["scanId"] if reconciliation else None
+            request_key = _hash(
+                json_bytes(
+                    [integration_id, integration.source_app, since_cursor, page["nextCursor"]]
+                )
+            )
+            page_key = _hash(json_bytes([request_key, scope]))
+            previous = state.get("receipt")
+            if previous and (
+                previous["key"] == page_key
+                or (
+                    reconciliation is None
+                    and state.get("cursor") == page["nextCursor"]
+                    and previous.get("request_key") == request_key
+                )
+            ):
+                if not hmac.compare_digest(previous["digest"], digest):
+                    raise NotesError(409, "idempotency_conflict")
+                state.update(
+                    consecutive_failures=0,
+                    last_error_code=None,
+                    next_retry_at=0,
+                    last_success_at=stamp,
+                )
+                self._write_pull(db, integration_id, "state", state)
+                return {"events_applied": 0, "events_rejected": 0, "reconciliations_completed": 0}
+            expected = reconciliation["scanCursor"] if reconciliation else state.get("cursor")
+            if expected != since_cursor:
+                raise NotesError(409, "state_conflict")
+            if reconciliation and reconciliation["sourceApp"] != integration.source_app:
+                raise NotesError(409, "state_conflict")
+            intent = {
+                "key": page_key,
+                "request_key": request_key,
+                "digest": digest,
+                "from_cursor": since_cursor,
+                "scope": scope,
+            }
+            pending = _get(db, self._pull_key("intent", integration_id))
+            if pending is not None and (
+                "from_cursor" not in pending
+                or "scope" not in pending
+                or pending["from_cursor"] != since_cursor
+                or pending["scope"] != scope
+            ):
+                raise NotesError(409, "idempotency_conflict")
+            # The cursor is still at this request's origin, so an earlier intent
+            # in the same scan never committed. Its provider page may have grown.
+            self._write_pull(db, integration_id, "intent", intent)
+        # This is a separate durable transaction, deliberately after the intent.
+        with self.kb.transaction(owner_user_id) as db:
+            member = self._pull_member(integration, owner_user_id)
+            if _get(db, self._pull_key("intent", integration_id)) != intent:
+                raise NotesError(409, "state_conflict")
+            state = _get(db, self._pull_key("state", integration_id)) or {}
+            reconciliation = _get(db, self._pull_key("reconcile", integration_id))
+            expected = reconciliation["scanCursor"] if reconciliation else state.get("cursor")
+            if (
+                expected != since_cursor
+                or (reconciliation["scanId"] if reconciliation else None) != scope
+            ):
+                raise NotesError(409, "state_conflict")
+            results = []
+            for event, raw_event in zip(events, page["events"], strict=True):
+                self._preflight(db, owner_user_id, event)
+                outcome = self._commit(
+                    db, member, event, raw_event=raw_event, trusted_retention=True
+                )
+                results.append(outcome)
+            completed = 0
+            if reconciliation:
+                reconciliation["seen_hashes"] = sorted(
+                    set(reconciliation["seen_hashes"])
+                    | {_hash(e["externalNoteId"]) for e in events}
+                )
+                reconciliation["pagesScanned"] += 1
+                reconciliation["scanCursor"] = page["nextCursor"]
+                if not page["hasMore"]:
+                    self._finalize_pull_reconciliation(db, member, reconciliation)
+                    reconciliation = None
+                    completed = 1
+                self._write_pull(db, integration_id, "reconcile", reconciliation)
+            if reconciliation is None:
+                state["cursor"] = page["nextCursor"]
+                state["needs_reconciliation"] = False
+            state.update(
+                receipt=intent,
+                source_app=integration.source_app,
+                consecutive_failures=0,
+                last_error_code=None,
+                next_retry_at=0,
+                last_success_at=stamp,
+            )
+            self.current_member(member)
+            self._write_pull(db, integration_id, "state", state)
+            self._write_pull(db, integration_id, "intent", None)
+        return {
+            "events_applied": sum(result["status"] in {"applied", "deleted"} for result in results),
+            "events_rejected": sum("errorCode" in result for result in results),
+            "reconciliations_completed": completed,
+        }
 
     def _pending_repairs(self, db, owner):
         checkpoint = _get(db, "lifecycle-checkpoint")

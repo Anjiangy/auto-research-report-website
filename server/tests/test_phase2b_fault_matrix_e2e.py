@@ -670,12 +670,20 @@ def test_08_sse_64kib_chunking_paginated_replay_window_heartbeat_and_409_resume(
     assert max(sizes) <= 17 and len(sizes) > 59
     assert len(env.rows("SELECT * FROM wb_agent_usage_ledger")) == 2
 
-    gate = asyncio.Event()
-    waiting = worlds(agent_answer_generator=lambda **_: gate.wait())
+    gate, entered = asyncio.Event(), asyncio.Event()
+
+    async def waiting_answer(**_):
+        entered.set()
+        await gate.wait()
+
+    waiting = worlds(agent_answer_generator=waiting_answer)
     wait_turn = waiting.reserve()
 
     async def heartbeat():
         async with Browser(waiting, wait_turn) as browser:
+            # Cooperative checkpoints permit pings during startup too. Measure
+            # journal stability only once the model is actually blocked.
+            await asyncio.wait_for(entered.wait(), 5)
             await browser.until(b": ping\n\n")
             before = waiting.private_rows("SELECT MAX(seq) seq FROM agent_turn_events")[0]["seq"]
             while True:

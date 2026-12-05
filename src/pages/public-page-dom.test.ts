@@ -24,6 +24,8 @@ it("keeps public evidence views distinct and excludes private routes", () => {
   expect(publicPageRoute("#/topics/aclgraph?problem=p1&view=analysis&card=A&utm_source=x")).toBe(
     "/topics/aclgraph?view=analysis&card=A&problem=p1",
   );
+  const pipeline = "/topics/pipeline-reordering?view=analysis&problem=operator-state";
+  expect(publicPageRoute(pipeline)).toBe(pipeline);
   for (const p of [
     "/feedback",
     "/research",

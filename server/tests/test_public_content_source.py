@@ -1,6 +1,7 @@
 """Shared Golden projection plus sealed-source and real Notes HTTP checks."""
 
 import hashlib
+import importlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from urllib.parse import quote
 
 import pytest
 import test_notes_memory_and_rbac_api as harness
+import test_phase2b_fault_matrix_e2e as matrix
 
 from research_workbench.public_content_source import (
     PublicSourceResolver,
@@ -29,6 +31,8 @@ api_factory = harness.api_factory
 database_factory = harness.database_factory
 database_templates = harness.database_templates
 python_signer = harness.python_signer
+templates = matrix.templates
+worlds = matrix.worlds
 
 
 def identity(kind):
@@ -408,3 +412,42 @@ def test_generation_material_requires_a_report_view_and_text(tmp_path, route, el
             resolver.resolve(target, for_generation=True)
     with pytest.raises(SourceResolutionError, match="not_report_body"):
         resolver.resolve({**target, "anchor": anchor("/blocks/1", 0, 1)}, for_generation=True)
+
+
+def test_composed_app_keeps_public_resolver_and_phase2d_services(worlds, sealed, monkeypatch):
+    """Exercise the merge boundary through real app composition, auth and SQLite."""
+    _, target, _, static = sealed
+    app_module = importlib.import_module("research_workbench.app")
+    # Supply a sealed public artifact without a full frontend build. Routing,
+    # resolver, authentication, Notes transactions and workers remain real.
+    monkeypatch.setattr(
+        app_module,
+        "PublicSourceResolver",
+        lambda _static, *, live_manager: PublicSourceResolver(static, live_manager=live_manager),
+    )
+    api = worlds()
+    response = api.request("GET", "/api/notes/v1/public-source", params=target)
+    assert response.status_code == 200, response.text
+    assert response.json()["highlightText"] == "😀"
+    assert api.app.state.agent_outbox_worker is not None
+    event = harness.note_event("composed-public", target=target, highlightText="😀")
+    created = api.request(
+        "PUT",
+        harness.item_path("composed-public"),
+        json=event,
+        headers={"Idempotency-Key": "composed-public"},
+    )
+    assert created.status_code == 200, created.text
+    assert (
+        api.request("GET", harness.item_path("composed-public"), owner=matrix.OTHER).status_code
+        == 404
+    )
+    event["highlightText"] = "伪造"
+    event["version"] = 2
+    rejected = api.request(
+        "PUT",
+        harness.item_path("composed-public"),
+        json=event,
+        headers={"Idempotency-Key": "composed-forged"},
+    )
+    assert rejected.status_code == 422, rejected.text

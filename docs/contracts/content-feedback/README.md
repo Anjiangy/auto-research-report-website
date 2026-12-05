@@ -1,6 +1,6 @@
 # 内容反馈交接与实现顺序
 
-本分支以 `KazzeMaru/auto-research-report-website@63abe543` 为基线。[团队 PR #7](https://github.com/KazzeMaru/auto-research-report-website/pull/7) 包含公开反馈的工作台界面、本人和审核 API、SQLite 存储及测试。核查结果已在 [issue #6](https://github.com/KazzeMaru/auto-research-report-website/issues/6#issuecomment-7377695375) 交接。网站端现支持审核归类、手动冻结及核对正文改进批次。生成侧候选评测和实际发布仍待跨组联调。见[批次接口与复现步骤](BATCHES.md)。
+本阶段已适配团队网站主线 `bca6a1e`（[#9](https://github.com/KazzeMaru/auto-research-report-website/pull/9)）。[团队 PR #7](https://github.com/KazzeMaru/auto-research-report-website/pull/7) 包含公开反馈的工作台界面、本人和审核 API、SQLite 存储及测试。核查结果已在 [issue #6](https://github.com/KazzeMaru/auto-research-report-website/issues/6#issuecomment-7377695375) 交接。网站端现支持审核归类、手动冻结及核对正文改进批次。生成侧候选评测和实际发布仍待跨组联调。见[批次接口与复现步骤](BATCHES.md)。
 
 [反馈开发计划与进展](PLAN.md) 记录需求、审查发现、测试与团队交付流程。
 
@@ -10,7 +10,7 @@
 
 审核名单由网站运维在私有配置中设置 `WORKBENCH_FEEDBACK_REVIEWER_IDS`，值为逗号分隔的**工作台内部 user_id**，修改后重新启动网站进程。默认名单为空。GitHub 名称只用于仓库协作，不能直接作为工作台授权标识。普通成员通过账号菜单的“我的反馈”打开列表，已指定的可写成员还能切换到“反馈审核”。筛选日期按 UTC 自然日计算，起止日均包含在内。
 
-质量库当前为 schema v2。首次安装、从首版升级和恢复备份的步骤见下方“质量库迁移与恢复”。
+质量库当前为 schema v3。首次安装、从首版升级和恢复备份的步骤见下方“质量库迁移与恢复”。
 
 可在 Linux 工作台开发环境按公共选文契约中的命令安装依赖。针对本改动，可运行 `python -m pytest -c server/pyproject.toml server/tests/test_content_feedback.py` 和 `npx vitest run src/pages/content-feedback.test.tsx src/pages/public-content-source.test.tsx`。普通前端构建与正式工作台发布是两个步骤；正式生成工作台发布包时，[已有构建器](../../../scripts/build-workbench.mjs) 会校验 Git origin 与干净源码，团队 fork 的 PR 合并之后还需按原站发布流程部署。
 
@@ -20,12 +20,18 @@
 | --- | --- | --- |
 | 登录、准入、身份、同源和 CSRF | [auth/service.py](../../../server/src/research_workbench/auth/service.py)，`require_member` 在写请求上检查 Origin 和 CSRF | 从会话取得内部 user_id。普通查询限定本人，跨用户的审核查询另行授权。viewer 保持只读。 |
 | 公共选文、可信来源 | [交接契约](../public-content-selection/README.md)、[选文面板](../../../src/pages/PublicContentSelection.tsx)、[resolver](../../../server/src/research_workbench/public_content_source.py) | 在面板接入单个操作。沿用 fixed target 和 highlightText，写入服务调用同一 resolver。它校验版本和 SHA-256 并返回选中原文、坐标和 artifact 哈希。它当前不返回整段文本。 |
-| 私人研究报告 | [Notes 服务](../../../server/src/research_workbench/agent_notes/service.py)、[笔记任务](https://github.com/KazzeMaru/auto-research-report-website/issues/5) | 私人报告仅保存到本人 Notes，交由笔记组接入。反馈接口只接受公开 daily/topic 目标。 |
-| 数据、事务 | [工作台目录](../../../server/src/research_workbench/config.py)、[控制库门禁](../../../server/src/research_workbench/archive_contract.py)、[Notes 幂等与删除](../../../server/src/research_workbench/agent_notes/service.py) | 复用 SQLite、私有目录和事务实践。独立质量库保存当前态、快照、修订、人工审核决定和创建回执。批次事件属于后续增量。 |
+| 私人研究报告 | [Notes 服务](../../../server/src/research_workbench/agent_notes/service.py)、[笔记任务](https://github.com/KazzeMaru/auto-research-report-website/issues/5) | 私人报告仅保存到本人 Notes，交由笔记组接入。反馈接口接受已发布的 `daily`、`topic` 和 `page` 固定版本目标。 |
+| 数据、事务 | [工作台目录](../../../server/src/research_workbench/config.py)、[控制库门禁](../../../server/src/research_workbench/archive_contract.py)、[Notes 幂等与删除](../../../server/src/research_workbench/agent_notes/service.py) | 复用 SQLite、私有目录和事务实践。独立质量库保存当前态、快照、修订、人工审核决定和创建回执。v3 增加审核归类、批次与成员关系，可核对历史材料是否仍有效。 |
 | 请求接入 | [网站组装](../../../server/src/research_workbench/app.py)、[请求体限制](../../../server/src/research_workbench/security.py)、[现有前端请求](../../../src/pages/workbench-agent-api.ts) | 在同源工作台挂载自己的 router 和受限客户端。共用登录会话、取消请求和账号切换清理，为具体写路由设字节上限。选文上限按 Unicode 码点，网络请求上限按 UTF-8 字节，中文和 emoji 都要验收。 |
 | 统计和审核 | [已有管理员指标](../../../server/src/research_workbench/agent_storage/control_schema.py)、[历史报告修订](../../../scripts/review-report-entries.py) | 现有指标计量 Agent 的执行和用量。新增反馈队列和统计查询；已审核历史日报的修订沿用网站已有的版本发布机制。 |
-| 生成侧对接 | [生成端基线 10246f53](https://github.com/intellistream/auto-research-report/tree/10246f53)、[批次、候选、评测与发布契约](https://github.com/intellistream/auto-research-report/blob/10246f53/src/sage_vllm_daily/contracts/improvement.py)、[网站依赖锁](../../../engine/src/research_execution/producer-lock.json) | 周期任务消费有效反馈 revision，导出已审核案例。生成仓库 main 的 improvement.py 与网站 producer-lock 所列文件 SHA-256 相同。生成端已有报告复核和评测样例，FeedbackBatch 是离线数据模型。 |
+| 生成侧对接 | [生成端基线 10246f53](https://github.com/intellistream/auto-research-report/tree/10246f53)、[批次、候选、评测与发布契约](https://github.com/intellistream/auto-research-report/blob/10246f53/src/sage_vllm_daily/contracts/improvement.py)、[网站依赖锁](../../../engine/src/research_execution/producer-lock.json) | 网站可手动冻结有效反馈修订；周期调度和候选评测待生成侧联调。生成仓库 main 的 improvement.py 与网站 producer-lock 所列文件 SHA-256 相同。生成端已有报告复核和评测样例，FeedbackBatch 是离线数据模型。 |
 | AI 与跨组查询 | [整体任务](https://github.com/intellistream/auto-research-report-website/issues/135) | 给 AI 组提供仅本人的查询、计数、状态及原文链接。通用助手和工具注册由 AI 组负责。 |
+
+## 阶段验收范围
+
+Issue #6 首期要求覆盖日报和专题。按反馈任务负责人对公开阅读页、图片和跨段选文的补充要求，首页、公开 MOD、图表及证据卡片也可提交网站反馈。所有公开反馈可由指定账号审核，只有日报、专题正文中的适用文本可进入生成改进批次。界面问题留在网站队列。负责人确认的分工和验收要求见 [PLAN.md](PLAN.md) 及[团队复核记录](https://github.com/KazzeMaru/auto-research-report-website/pull/7#issuecomment-7402152330)。
+
+笔记与助手接入时应完整保留 `target.dailyReportId` 和 `target.anchor`。单块使用 `pub-sel:v1`，连续多块使用 `pub-sel:v2`；页面来源按 `page:<页面标识>@<SHA-256>` 回到提交时的快照。来源解析、偏移和跳转使用[共享契约](../public-content-selection/README.md)。私人 Notes、助手工具的端到端联调，以及生成侧评测、批准发布、回滚回执继续由 #6 跟踪。
 
 ## 已确认的产品规则
 
@@ -75,7 +81,7 @@
 
 **部署目录。** 主库为 `$WORKBENCH_DATA_DIR/quality-feedback/feedback.sqlite3`，首次成功启动还会写入 `.quality-feedback-initialized`。撤回、删除与防重放事实单独保存在 `feedback-revocations.sqlite3`。若 `WORKBENCH_REVOCATION_DIR` 位于数据目录之外，反馈日志使用该目录。配置为空或位于数据目录内时，反馈日志默认使用数据目录旁的隐藏目录，例如 `/srv/workbench/data` 对应 `/srv/workbench/.data-feedback-revocations`。预先创建私有目录并授予服务账号读写权限（目录 0700、数据库 0600）。部署时应选用支持 SQLite 文件锁、持久同步与回滚日志的文件系统。现有工作台归档脚本按其自身清单备份，运维需将反馈主库和标记明确加入业务备份清单。
 
-**首次升级。** 新部署自动建 v2。已有 v1 需停止工作台，在确认当前在线主库包含最近的撤回与删除后，使用服务账号运行一次迁移。第二个参数使用实际的独立日志目录，服务重启时也要配置到同一目录。迁移从既有撤回记录及删除回执建立日志；迁移过程中若发现该处已有日志，程序拒绝覆盖。迁移后立即留存第一份 v2 业务备份。v1 副本缺少日志绑定和游标，保留作隔离诊断；上线恢复使用 v2 业务备份及独立日志。
+**首次升级。** 新部署自动建 v3。已有 v2 在启动时校验独立撤销日志，再在同一事务中升级到 v3。已有 v1 需停止工作台，在确认当前在线主库包含最近的撤回与删除后，使用服务账号运行一次迁移。第二个参数使用实际的独立日志目录，服务重启时也要配置到同一目录。迁移从既有撤回记录及删除回执建立日志；迁移过程中若发现该处已有日志，程序拒绝覆盖。迁移后立即留存第一份 v3 业务备份。v1 副本缺少日志绑定和游标，保留作隔离诊断；上线恢复使用已绑定日志的 v2 或 v3 业务备份及当前独立日志。
 
 ```sh
 python -m research_workbench.feedback_recovery --adopt-live-v1 "$WORKBENCH_DATA_DIR" "$CURRENT_FEEDBACK_REVOCATIONS"

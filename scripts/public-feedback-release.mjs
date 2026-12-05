@@ -9,6 +9,7 @@ export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex"
 // Track published data and reader rendering, including newly added topic modules.
 // Workbench-only code, tests and generated archives do not define the public reader.
 function readerFile(path) {
+  if (path.startsWith("topics/")) return path.endsWith(".json");
   if (!path.startsWith("src/")) return true;
   const name = path.split("/").at(-1);
   return !/\.(?:test|spec|fixtures)\./i.test(name) &&
@@ -26,8 +27,9 @@ export async function readerInputs(base = root) {
       else if (entry.isFile() && readerFile(relative)) entries.push(relative);
     }
   }
-  for (const path of ["src", "public", "schemas"]) await visit(path);
-  entries.push("index.html", "vite.config.ts", "package-lock.json", "scripts/freeze-public-pages.mjs");
+  for (const path of ["src", "public", "schemas", "topics"]) await visit(path);
+  entries.push("index.html", "vite.config.ts", "package-lock.json", "scripts/freeze-public-pages.mjs",
+    "scripts/public-feedback-release.mjs", "data/group-research/inference-stage-mapping.v1.json");
   const digest = createHash("sha256");
   for (const path of entries.sort()) {
     const bytes = await readFile(join(base, path));

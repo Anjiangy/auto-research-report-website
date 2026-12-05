@@ -38,7 +38,7 @@ export function publicPageRoute(hash: string) {
     "question",
   ]) {
     const value = input.get(name);
-    if (value && (name !== "problem" || input.has("card"))) query.set(name, value);
+    if (value && (name !== "problem" || input.has("card") || path === "/topics/pipeline-reordering")) query.set(name, value);
   }
   if (
     path === "/topics/speculative-decoding" &&

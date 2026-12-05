@@ -6,6 +6,7 @@ import {
 import { isMemoryUnavailable, MEMORY_UNAVAILABLE_NOTICE, MemorySourceRefs, MemoryTypeBadge } from "./WorkbenchMemoryProposal";
 import { Notice, dateText } from "./workbench-ui";
 import "./workbench-reader.css";
+import { localizedRequestMessage } from "./WorkbenchContentState";
 
 export const MEMORY_AUTO_COMMIT_CONSENT_VERSION = "memory-auto-commit-v1";
 const RETENTION_POLICY = "个人私有记忆；关联报告满 30 天归档或主动删除时同步失效；撤销后永久擦除检索索引。";
@@ -63,7 +64,8 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
   const retractedBarrierRef = useRef(new Map<string, AgentMemoryItem>());
   const conflictFenceRef = useRef(new Map<string, { version: number; state: AgentMemoryState }>());
   const highWaterRef = useRef(new Map<string, { version: number; state: AgentMemoryState }>());
-  const [scopeFilter, setScopeFilter] = useState<"study" | "all">(studyId ? "study" : "all");
+  const [scopeFilter, setScopeFilter] = useState("all");
+  const [deleteTarget, setDeleteTarget] = useState<AgentMemoryItem | null>(null);
   const [statusFilter, setStatusFilter] = useState<AgentMemoryState | "">("");
   const [typeFilter, setTypeFilter] = useState<AgentMemoryType | "">("");
   const [loading, setLoading] = useState(false);
@@ -87,6 +89,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
   const currentConsent = modeResult ? modeResult.consentVersion : consentVersion;
 
   function evictForAuthRotation(cause = new AgentApiError("登录状态已变更，请重新登录后管理记忆。", "authz_stale", 401)) {
+    setDeleteTarget(null);
     if (authBlocked.current) return;
     authBlocked.current = true;
     scope.current?.abort(); listRequest.current?.abort(); listRequest.current = null;
@@ -141,7 +144,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
       evictForAuthRotation(cause);
       return;
     }
-    setError(cause instanceof AgentApiError ? cause.message : "记忆请求失败，请重试。");
+    setError(localizedRequestMessage(cause, "记忆请求失败，请重试。"));
   }
 
   async function loadMemories(controller = scope.current, preserveError = false) {
@@ -159,7 +162,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
       do {
         if (!current(controller, generation) || request.signal.aborted) return;
         const page = await memoryApi.listMemories({
-          ...(studyId && scopeFilter === "study" ? { studyId } : {}),
+          ...(scopeFilter !== "all" ? { studyId: scopeFilter === "study" ? studyId! : scopeFilter } : {}),
           ...(statusFilter ? { status: statusFilter } : {}), limit: 100, offset,
         }, request.signal);
         if (!current(controller, generation) || request.signal.aborted || listRequest.current !== request) return;
@@ -386,14 +389,14 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
     && (!typeFilter || item.memoryType === typeFilter));
 
   return <div ref={dialog} className="wb-memory-panel" data-drawer="true" role="dialog" aria-modal="true"
-    aria-label="长期记忆管理" aria-busy={busy || loading} tabIndex={-1}>
-    <div className="wb-memory-actions"><h2>长期记忆管理</h2>
-      <button type="button" disabled={busy} onClick={() => { if (!busyRef.current) latest.current.onClose(); }} aria-label="关闭长期记忆管理">关闭</button>
+    aria-label="我的记忆" aria-busy={busy || loading} tabIndex={-1}>
+    <div className="wb-memory-actions"><h2>我的记忆</h2>
+      <button type="button" disabled={busy} onClick={() => { if (!busyRef.current) latest.current.onClose(); }} aria-label="关闭我的记忆">关闭</button>
     </div>
     {error && <Notice error>{error}</Notice>}
     {authStopped ? <Notice>访问已停止，当前记忆列表已清空。</Notice> : <>
-      {memberRole === "viewer" && <Notice>只读角色 (Viewer)：不可确认、编辑记忆或启用自动写入；可拒绝、撤销、删除本人记忆并恢复确认后写入。</Notice>}
-      <section className="wb-memory-mode-box" aria-label="会话记忆写入模式">
+      {memberRole === "viewer" && <Notice>{props.hideWriteMode ? "当前账号可查看、删除自己的记忆，不能新增或编辑。" : "只读角色 (Viewer)：不可确认、编辑记忆或启用自动写入；可拒绝、撤销、删除本人记忆并恢复确认后写入。"}</Notice>}
+      {!props.hideWriteMode && <section className="wb-memory-mode-box" aria-label="会话记忆写入模式">
         <strong>当前模式：{currentMode === "confirm_first" ? "确认后写入（默认）" : "自动写入并支持一键撤销"}</strong>
         {currentMode === "auto_commit_with_undo" && <p>当前同意版本 (consent_version)：{currentConsent ?? "尚未提供"}</p>}
         {!sessionId && <p>请先选择或新建一个会话以设置会话记忆写入模式。</p>}
@@ -411,16 +414,16 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
           <button type="button" disabled={disabled || !consentAccepted} onClick={() => { void setMode(true); }}>确认启用自动写入</button>
           <button type="button" disabled={disabled} onClick={() => { if (!authStillValid()) return; setConsentOpen(false); setConsentAccepted(false); }}>取消启用</button>
         </div>}
-      </section>
+      </section>}
       <div className="wb-memory-mode-box" role="group" aria-label="记忆筛选">
-        {studyId && <label htmlFor={`${id}-scope`}>范围 <select id={`${id}-scope`} value={scopeFilter} disabled={disabled}
-          onChange={event => { if (!authStillValid()) return; publish([]); setScopeFilter(event.target.value as "study" | "all"); }}>
-          <option value="study">当前项目</option><option value="all">全部记忆</option>
+        {(studyId || props.projects?.length) && <label htmlFor={`${id}-scope`}>来源项目 <select id={`${id}-scope`} value={scopeFilter} disabled={disabled}
+          onChange={event => { if (!authStillValid()) return; publish([]); setScopeFilter(event.target.value); }}>
+          <option value="all">全部记忆</option>{props.projects?.length ? props.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>) : <option value="study">来源于当前项目</option>}
         </select></label>}
         <label htmlFor={`${id}-status`}>状态 <select id={`${id}-status`} value={statusFilter} disabled={disabled}
           onChange={event => { if (!authStillValid()) return; publish([]); setStatusFilter(event.target.value as AgentMemoryState | ""); }}>
-          <option value="">全部有效</option><option value="proposed">待确认 (proposed)</option>
-          <option value="committed">已确认 (committed)</option><option value="retracted">已撤销 (retracted)</option>
+          <option value="">全部</option><option value="proposed">待确认</option>
+          <option value="committed">已保存</option><option value="retracted">已删除</option>
         </select></label>
         <label htmlFor={`${id}-type`}>类型 <select id={`${id}-type`} value={typeFilter} disabled={disabled}
           onChange={event => { if (authStillValid()) setTypeFilter(event.target.value as AgentMemoryType | ""); }}>
@@ -432,11 +435,11 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
       {loading && <Notice>正在加载长期记忆…</Notice>}
       {visibleItems.map(item => <article key={item.memoryId} className="wb-memory-card" aria-label="个人私有记忆">
         <MemoryTypeBadge memoryType={item.memoryType} />
-        <span className="wb-source-chip">{item.state === "proposed" ? "待确认 (proposed)" : item.state === "committed" ? "已确认 (committed)" : "已撤销 (retracted)"}</span>
+        <span className="wb-source-chip">{item.state === "proposed" ? "待确认" : item.state === "committed" ? "已保存" : "已删除"}</span>
         {item.state === "retracted" ? <Notice>已撤销并清除索引</Notice> : <p>{item.body}</p>}
-        {item.state !== "retracted" && item.deletedAt === null && <MemorySourceRefs sourceRefs={item.sourceRefs} />}
-        <p>{item.retentionPolicy ?? RETENTION_POLICY}</p>
-        <p>v{item.version}{item.consentVersion ? ` · consent_version：${item.consentVersion}` : ""}</p>
+        {item.state !== "retracted" && item.deletedAt === null && <details><summary>来源详情</summary><MemorySourceRefs sourceRefs={item.sourceRefs} /></details>}
+        <p className="wb-agent-meta">来源对话：{props.sourceTitles?.[item.sessionId || ""] || "已删除或未提供"}</p>
+        <details><summary>记忆详情</summary><p>{item.retentionPolicy ?? RETENTION_POLICY}</p><p>v{item.version}</p></details>
         <small>创建：{dateText(item.createdAt)} · 更新：{dateText(item.updatedAt)}</small>
         {item.deletedAt !== null && <p>撤销：<time dateTime={item.deletedAt}>{item.deletedAt}</time></p>}
         {editor?.item.memoryId === item.memoryId && item.state !== "retracted" && canWrite && <form className="wb-note-editor" onSubmit={submitEdit}>
@@ -459,16 +462,16 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
               <button type="button" disabled={disabled || loading} onClick={() => { void mutate(item, "confirm"); }}>确认</button>
               <button type="button" disabled={disabled || loading} onClick={() => beginEdit(item, true)}>修改正文后确认</button>
             </>}
-            <button type="button" disabled={disabled || loading} onClick={() => { void mutate(item, "reject"); }}>拒绝</button>
+            <button type="button" disabled={disabled || loading} onClick={() => { if (authStillValid()) setDeleteTarget(item); }}>删除</button>
           </>}
           {item.state === "committed" && <>
             {canWrite && <button type="button" disabled={disabled || loading} onClick={() => beginEdit(item, false)}>编辑正文</button>}
-            <button type="button" disabled={disabled || loading} onClick={() => { void mutate(item, "undo"); }}>一键撤销</button>
-            <button type="button" disabled={disabled || loading} onClick={() => { void mutate(item, "delete"); }}>删除</button>
+            <button type="button" disabled={disabled || loading} onClick={() => { if (authStillValid()) setDeleteTarget(item); }}>删除</button>
           </>}
         </div>
       </article>)}
-      {!loading && visibleItems.length === 0 && <p>没有符合筛选条件的长期记忆。</p>}
+      {!loading && visibleItems.length === 0 && <p>助手暂未提供自动记忆，后续版本开放。</p>}
+      {deleteTarget && <div role="alertdialog" aria-modal="true" aria-label="删除记忆" className="wb-memory-mode-box"><p>删除这条记忆？正文和检索记录将永久清除，不可恢复。</p><button autoFocus disabled={disabled} onClick={() => setDeleteTarget(null)}>取消删除</button><button disabled={disabled} onClick={() => { const target = deleteTarget; setDeleteTarget(null); void mutate(target, target.state === "proposed" ? "reject" : "delete"); }}>确认删除</button></div>}
     </>}
   </div>;
 }

@@ -151,6 +151,18 @@ try {
     const document = { page: pageId, route: key, title: parsed.title, blocks: parsed.blocks };
     index[key] = await immutable("documents", ".json", JSON.stringify(document) + "\n");
     if (!key.includes("card=")) parsed.links.forEach(add);
+    // Pipeline problem-only links can render different evidence after a card closes.
+    if (key.startsWith("/topics/pipeline-reordering?") && key.includes("view=analysis")) {
+      const route = new URL(key, origin);
+      route.searchParams.delete("card");
+      if (route.searchParams.has("problem")) add(route.pathname + route.search);
+      else {
+        for (const id of await page.locator(".acl-problem-section[id]").evaluateAll(nodes => nodes.map(n => n.id))) {
+          route.searchParams.set("problem", id.slice("problem-".length));
+          add(route.pathname + route.search);
+        }
+      }
+    }
   }
   let number = 0;
   const pages = await Promise.all(Array.from({ length: 3 }, () => context.newPage()));

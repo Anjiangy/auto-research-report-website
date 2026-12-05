@@ -5,7 +5,7 @@ export type AgentRole = MemberRole;
 export type AgentFailureCategory = "not_sent" | "status_unknown" | "execution_failed" | "quota_exceeded";
 
 export function classifyAgentFailure(status: number, code: string, options: { dispatched?: boolean; write?: boolean } = {}): AgentFailureCategory {
-  if (["quota_exceeded", "daily_limit", "daily_limit_exceeded", "daily_limit_reached", "active_job_limit", "active_limit", "active_limit_reached"].includes(code)) return "quota_exceeded";
+  if (["site_budget_exhausted", "quota_exceeded", "daily_limit", "daily_limit_exceeded", "daily_limit_reached", "active_job_limit", "active_limit", "active_limit_reached"].includes(code)) return "quota_exceeded";
   if (code === "stream_resume_unavailable") return "status_unknown";
   if (options.dispatched === false) return "not_sent";
   if (["tool_failed", "provider_unavailable", "execution_failed"].includes(code)) return "execution_failed";
@@ -236,6 +236,7 @@ export interface DeriveSubResearchPayload { projectId?: string; queryDraft: stri
 export interface NotesChangedEvent { action: "upsert" | "delete"; reportId?: string; projectId?: string; noteId?: string; externalNoteId?: string; }
 export interface WorkbenchReportPanelAgentProps {
   enabled: boolean; projectId?: string; memberRole?: AgentRole; notesApi?: NotesClientLike;
+  defaultStructured?: boolean;
   activeTab?: ReportPanelTab; activeSectionId?: string; onTabChange?: (tab: ReportPanelTab) => void;
   onSelectSection?: (reference: StructuredReferenceChip) => void;
   onAskAgentAboutSection?: (payload: AskAgentSectionPayload) => void;
@@ -245,6 +246,8 @@ export interface WorkbenchReportPanelAgentProps {
 export interface WorkbenchMemoryPanelProps {
   open: boolean; disabled?: boolean; onClose: () => void; memoryApi: MemoryClientLike; sessionId: string | null; studyId?: string | null;
   memoryMode: MemoryMode; consentVersion?: string | null; memberRole?: AgentRole;
+  hideWriteMode?: boolean;
+  projects?: { id: string; name: string }[]; sourceTitles?: Record<string, string>;
   onMemoryModeChanged?: (result: SessionMemoryModeResult) => void;
   onMemoryChanged?: (memory: AgentMemoryItem, action: "confirm" | "edit" | "reject" | "undo" | "delete") => void;
   onAuthLost?: (error: AgentApiError) => void;

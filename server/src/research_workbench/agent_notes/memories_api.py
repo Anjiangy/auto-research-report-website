@@ -134,7 +134,10 @@ class MemoriesService:
             "hasMore": len(items) > limit,
         }
 
-    def _erase_memory(self, db, owner, memory_id):
+    def _erase_memory(self, db, owner, memory_id, *, member=None):
+        if member is None:
+            # Trusted internal callers may omit a request snapshot.
+            member = self.notes.current_member(self.notes.control.get_member_authz(owner))
         # Resolve the entire provenance closure before removing any edge. Both
         # source keys and external source identities may name the same source.
         identities = {memory_id, "memory:" + memory_id}
@@ -167,7 +170,16 @@ class MemoriesService:
             if ref["source_id"] in identities and ref["target_type"] == "node"
         )
         now = self.notes.clock()
-        for identity in memories:
+        self.notes.current_member(member)
+        for identity in sorted(memories):
+            self.notes.record_bypass_revocation(
+                kind="memory", owner_user_id=owner, target_id=identity
+            )
+        for node_id in sorted(nodes):
+            self.notes.record_bypass_revocation(
+                kind="kb_node", owner_user_id=owner, target_id=node_id
+            )
+        for identity in sorted(memories):
             self.kb._undo_memory(db, identity, now)
             db.execute(
                 "DELETE FROM note_sync_cursors WHERE source_app=?", ("@memory-v1:meta:" + identity,)
@@ -236,9 +248,9 @@ class MemoriesService:
                 else:
                     # agent_memories CHECK permits proposed/committed/retracted.
                     # Rejection uses the same permanent erasure as owner undo.
-                    self._erase_memory(db, owner, memory_id)
+                    self._erase_memory(db, owner, memory_id, member=member)
             else:
-                self._erase_memory(db, owner, memory_id)
+                self._erase_memory(db, owner, memory_id, member=member)
             self._prune_retracted_memory_meta(db)
             self.notes.current_member(member, writing=action == "confirm")
             return self._payload(self._memory(db, memory_id), db)

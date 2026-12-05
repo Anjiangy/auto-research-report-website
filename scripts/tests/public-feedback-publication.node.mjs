@@ -26,7 +26,7 @@ function Topics() {
   return <TopicPages index={index}/>;
 }
 createRoot(document.getElementById("root")).render(<HashRouter><main id="main-content"><Routes>
-  <Route path="/topics/:topicId?" element={<Topics/>}/>
+  <Route path="/topics/:topicId" element={<Topics/>}/>
   <Route path="/feedback-source/:id" element={<PinnedPublicPage/>}/>
   <Route path="*" element={<h1>公开阅读</h1>}/>
 </Routes></main><PageContentFeedback/></HashRouter>);
@@ -52,7 +52,7 @@ test("new topic, edited quote, stale build, and immutable previous feedback link
     return JSON.parse(await readFile(join(dir, "public/feedback-pages/index.json"), "utf8"))[route];
   }
   try {
-    for (const path of ["src", "schemas", "public", "index.html", "vite.config.ts", "package-lock.json", "package.json"])
+    for (const path of ["src", "schemas", "public", "topics", "data/group-research/inference-stage-mapping.v1.json", "index.html", "vite.config.ts", "package-lock.json", "package.json"])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
@@ -71,6 +71,12 @@ test("new topic, edited quote, stale build, and immutable previous feedback link
     await write(drawing, '<svg xmlns="http://www.w3.org/2000/svg"/>');
     await assert.rejects(run("check-public-pages.mjs"), /prepare:feedback/);
     await rm(join(dir, drawing));
+    await run("check-public-pages.mjs");
+    const material = "topics/slo-inference-execution/problems.json";
+    const previous = await readFile(join(dir, material), "utf8");
+    await write(material, previous + "\n");
+    await assert.rejects(run("check-public-pages.mjs"), /prepare:feedback/);
+    await write(material, previous);
     await run("check-public-pages.mjs");
     server = await createServer({ root: dir, base: "/", configFile: join(dir, "vite.config.ts"),
       define: { "import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW": '"true"' },
