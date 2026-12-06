@@ -171,12 +171,17 @@ def build_agent_runtime_router(
     research_store=None,
     systemone_client=None,
     answer_generator=None,
+    memory_config=None,
+    memory_client=None,
+    legacy_memory_proposals=False,
     skill_registry=None,
     auth_config=None,
     clock=time,
     heartbeat_seconds=15.0,
     disconnect_grace_seconds=15.0,
     research_draft_creator=None,
+    tree_cache=None,
+    revocation_recorder=None,
 ) -> APIRouter:
     service = AgentRuntimeService(
         control_store=control_store,
@@ -184,12 +189,17 @@ def build_agent_runtime_router(
         research_store=research_store,
         systemone_client=systemone_client,
         answer_generator=answer_generator,
+        memory_config=memory_config,
+        memory_client=memory_client,
+        legacy_memory_proposals=legacy_memory_proposals,
         skill_registry=skill_registry,
         auth_config=auth_config,
         clock=clock,
         heartbeat_seconds=heartbeat_seconds,
         disconnect_grace_seconds=disconnect_grace_seconds,
         research_draft_creator=research_draft_creator,
+        tree_cache=tree_cache,
+        revocation_recorder=revocation_recorder,
     )
     router = APIRouter(prefix="/api/agent", route_class=AgentRoute)
     router.service = service
@@ -427,9 +437,14 @@ def build_agent_runtime_router(
             current = service.project_settings(owner, study_id)
             settings = current | body
             control.execute(
-                "INSERT INTO wb_project_settings VALUES(?,?,?,?,?,?,?) ON CONFLICT(study_id) DO UPDATE SET use_reports=excluded.use_reports,use_notes=excluded.use_notes,use_global_memory=excluded.use_global_memory,use_public_daily=excluded.use_public_daily,updated_at=excluded.updated_at",
+                "INSERT INTO wb_project_settings(study_id,owner_user_id,use_reports,use_notes,use_global_memory,use_public_daily,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(study_id) DO UPDATE SET use_reports=excluded.use_reports,use_notes=excluded.use_notes,use_global_memory=excluded.use_global_memory,use_public_daily=excluded.use_public_daily,updated_at=excluded.updated_at",
                 (study_id, owner, *(int(settings[key]) for key in DEFAULT_SETTINGS), clock()),
             )
+            if "use_global_memory" in body:
+                control.execute(
+                    "INSERT INTO wb_runtime_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("memory_choice:v2:" + study_id, str(int(body["use_global_memory"]))),
+                )
             return settings
 
     return router

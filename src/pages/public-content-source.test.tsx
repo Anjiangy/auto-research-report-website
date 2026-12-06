@@ -27,6 +27,12 @@ describe("shared public text contract", () => {
     expect(Object.fromEntries(blocks.daily)).toEqual(golden.dailyBlocks);
     expect(Object.fromEntries(blocks.topic)).toEqual(golden.topicBlocks);
   });
+  it.each(golden.ranges)("reconstructs the complete $kind range in reading order", row => {
+    const kind = row.kind as "daily" | "topic";
+    const target = {dailyReportId: sourceIdentity(sources[kind]), anchor: encodePublicAnchor(row.first, row.start, row.end, row.last)};
+    expect(resolvePublicSelection(sources[kind], blocks[kind], target, row.exact).endBlockPointer).toBe(row.last);
+    expect(publicSelectionPath(target)).not.toContain(row.exact);
+  });
   it.each(golden.invalidAnchors)("rejects shared invalid anchor %s", value => {
     expect(decodePublicAnchor(value)).toBeNull();
   });
@@ -57,7 +63,7 @@ function select(start: Node, a: number, end: Node, b: number) {
   const range = document.createRange(); range.setStart(start, a); range.setEnd(end, b);
   window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
 }
-it("captures nested formatting, ignores controls, replays second occurrence, rejects cross-block and drift", () => {
+it("captures nested formatting, ignores controls, replays second occurrence, rejects out-of-order blocks and drift", () => {
   const { container } = render(<div>
     <details><summary>正文</summary><p data-report-pointer="/sections/0/paragraphs/0"><strong>重复</strong><span data-selection-ignore="true">按钮</span>{" "}<a href="#">重复</a></p></details>
     <p data-report-pointer="/abstract">摘要😀</p>
@@ -77,6 +83,24 @@ it("captures nested formatting, ignores controls, replays second occurrence, rej
   link.textContent = "伪造";
   select(link.firstChild!, 0, link.firstChild!, 2);
   expect(() => capturePublicSelection(container, sources.topic, blocks.topic)).toThrow(/不一致/);
+});
+
+it("captures a backward multi-paragraph drag, replays both boundaries and detects a missing middle paragraph", () => {
+  const {container} = render(<div><p data-report-pointer="/abstract">摘要<strong>😀</strong></p>
+    <p data-report-pointer="/sections/0/paragraphs/0">重复 重复</p>
+    <p data-report-pointer="/sections/0/paragraphs/1"><b data-selection-ignore="true">标签</b>{"第一行\n第二行"}</p></div>);
+  const [first, middle, last] = container.querySelectorAll("p");
+  const a = first.querySelector("strong")!.firstChild!, b = last.lastChild!;
+  window.getSelection()!.setBaseAndExtent(b, 3, a, 0);
+  const range = capturePublicSelection(container, sources.topic, blocks.topic)!;
+  expect(range.highlightText).toBe(golden.ranges[1].exact);
+  window.getSelection()!.removeAllRanges();
+  expect(revealPublicSelection(container, range, blocks.topic)).toBe(true);
+  expect(capturePublicSelection(container, sources.topic, blocks.topic)?.target).toEqual(range.target);
+  middle.remove();
+  expect(revealPublicSelection(container, range, blocks.topic)).toBe(false);
+  select(a, 0, b, 3);
+  expect(() => capturePublicSelection(container, sources.topic, blocks.topic)).toThrow(/隐藏正文/);
 });
 
 it("restores a pinned deep link and passes only server-verified text to feature callbacks", async () => {
@@ -168,6 +192,25 @@ it("keeps compact selections reachable, preserves them on collapse, and clears t
   expect(changed.mock.lastCall![0]).toBeNull();
 });
 
+it("keeps an unsent explanation while the same selection is collapsed, and clears it on cancel", async () => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
+    api: new WorkbenchApi(), session: {member: {user_id:"reader",role:"researcher"}},
+  } as sessionModule.WorkbenchSessionState);
+  const {container} = render(<MemoryRouter><PublicContentSelection source={sources.topic} blocks={blocks.topic}>
+    <p data-report-pointer="/abstract">摘要😀</p></PublicContentSelection></MemoryRouter>);
+  const paragraph = container.querySelector("[data-report-pointer]")!;
+  const highlight = () => { select(paragraph.firstChild!, 0, paragraph.firstChild!, 2); fireEvent.pointerUp(paragraph); };
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  highlight(); click("展开选文面板"); click("反馈");
+  const note = await screen.findByLabelText("补充说明");
+  fireEvent.change(note, {target:{value:"还有一个问题"}});
+  fireEvent.keyUp(note, {key:"ArrowLeft", shiftKey:true});
+  click("反馈"); click("反馈"); click("收起"); click("展开选文面板");
+  expect((screen.getByLabelText("补充说明") as HTMLTextAreaElement).value).toBe("还有一个问题");
+  click("取消"); highlight(); click("展开选文面板"); click("反馈");
+  expect(((await screen.findByLabelText("补充说明")) as HTMLTextAreaElement).value).toBe("");
+});
 it("daily rendering preserves original paragraph indexes after moving source rows", () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const version = { sha256: daily.sha256, path: `${daily.day}/${daily.sha256}/report.json`, counts: daily.counts };

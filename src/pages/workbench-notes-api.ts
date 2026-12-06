@@ -19,7 +19,7 @@ function itemPath(externalNoteId: string, sourceApp: string): string {
 export class WorkbenchNotesApi extends AgentHttpClient implements NotesClientLike {
   resolvePublicSource(target: { dailyReportId: string; anchor: string }, signal?: AbortSignal): Promise<{
     target: { dailyReportId: string; anchor: string }; highlightText: string;
-    projectionVersion: string; artifactSha256: string; blockPointer: string; start: number; end: number;
+    projectionVersion: string; artifactSha256: string; blockPointer: string; endBlockPointer?: string; start: number; end: number;
   }> {
     return this.request(`/api/notes/v1/public-source${agentQuery({ dailyReportId: target.dailyReportId, anchor: target.anchor })}`, { signal });
   }

@@ -1,5 +1,7 @@
 # 社区研报网站
 
+本仓库用于 WMASTER123 的公开内容反馈开发，起点为 KazzeMaru 网站代码。查看[反馈开发计划与进展](docs/contracts/content-feedback/PLAN.md)和[接口与联调说明](docs/contracts/content-feedback/README.md)。
+
 主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究查询请使用此入口。
 
 [GitHub Pages 公开档案镜像](https://lab.sage.org.ai/auto-research-report-website/)继续保留，用于公开内容浏览。
@@ -36,6 +38,12 @@ npm run dev
 `npm test` 验证版本、日期、正文、身份、图覆盖、安全链接、产物哈希和运行身份；`npm run build` 执行 TypeScript 检查及静态构建。静态结果在 `dist/`，用 `npm run preview` 预览，不能双击 `index.html` 代替 HTTP 服务。使用 HashRouter，刷新与深链接无需额外的服务器回退配置。
 
 ## 页面
+
+### 负载分析
+
+主导航的「负载分析」打开同站的 `workloads/index.html`。原站的诊断概览、关系图、类内分析和分布视图源码在 `workloads/`，与研报门户一起执行 `npm run build`，产物位于同一个 `dist/`。本地用 `npm run dev` 即可浏览，两页共用站点端口。
+
+展示数据来自 [负载与 MOD 证据仓](https://github.com/intellistream/llm-workload-mod-evidence/tree/aba5b7de8c2056dd9b42c275cb22cbc3f2d8f095)。`public/workload-data/catalog.json` 记录已导入的批次、版本与结果摘要。需要更新数据时，运行 `python scripts/import-workload-bundles.py <原仓检出目录>`；常规构建直接使用仓内数据。原站源端接入、任务派发和私有日志读取依赖采集端，本页只提供已导入观测的浏览与下载。
 
 ### 研究查询
 
@@ -245,6 +253,13 @@ npm run build
 失败可在修复原因后用相同参数重新运行。首次公开发布验收通过后，再启用上游每日生成调度。
 
 ## 技术专题
+
+### 流水线重排专题
+
+新增 /#/topics/pipeline-reordering 导引及 ?view=analysis 专题剖析，沿用 ACL Graph 的问题卡片、搜索、来源详情与深链接。导引采用连续版本：三种流水的范围说明、完整执行链、阶段交接、主机协同、算子间流水、整体组合及材料入口；六个章节同页保留。固定 A/B 两个微批与 S1/S2 两个模型阶段，阶段图区分 P2P 交接，算子图采用 C1→K→C2；时间为教学单位，不是实测。
+
+剖析按用户选定的原③、②、④、⑥排列，重新编号为 1–4：并发争用、串行等待、跨设备交接、交错执行中的缓冲复用。主剖析包含四个问题、四篇论文和七条工程 PR，不再按三个执行范围分组。原①、⑤保留为导引工程案例，可继续打开原有详情，不计入本轮剖析统计；另有四份相邻边界参考。每题使用“背景与场景—现有工作与进展—研究机会”、关键判断和标准摘要卡片。问题与卡片身份、正文和来源保留，旧分类、问题及卡片地址继续兼容。冻结材料位于 src/pages/pipeline-reordering-data.json，展示选择和链接解析由 pipeline-reordering.ts 维护；来源边界见 topics/pipeline-reordering/README.md。
+
 
 导航「技术专题」读取 `public/word-reports/topics.json`。ACL Graph 技术专题提供导引（默认入口）、综述（`?view=paper`，含同版 PDF、HTML、LaTeX、BibTeX、Markdown 与源码 ZIP）和动态报告（`?view=report`）。动态报告可展开 PR 趋势、可筛选的 PR 索引、具体分析和版本记录。旧 `?view=evidence` 链接转到动态报告的 PR 与趋势，旧取材附录链接继续定位到 PR 索引。推测解码提供 PR 索引、筛选与日报回溯入口。
 

@@ -1885,13 +1885,24 @@ def test_memory_proposal_confirm_list_undo_delete_and_reject_lifecycle(api):
     assert rejected.status_code == 200 and rejected.json()["state"] == "retracted"
     assert rejected.json()["body"] == ""
     assert_error(api.request("POST", f"{MEMORIES_PATH}/{pending}/reject"), 409, "state_conflict")
+    from research_workbench.agent_storage.revocation_log import revocation_selector
+
     with api.kb.connection(OWNER) as db:
-        assert (
-            db.execute(
-                "SELECT count(*) FROM kb_tombstones WHERE source_type='memory' AND permanently_blocked=1"
-            ).fetchone()[0]
-            == 2
-        )
+        denied = {
+            row[0]
+            for row in db.execute(
+                "SELECT source_id FROM kb_tombstones WHERE source_type='memory' AND permanently_blocked=1"
+            )
+        }
+        # Raw identities and their opaque journal selectors both deny replay.
+        assert denied == {
+            first,
+            pending,
+            "memory:" + first,
+            "memory:" + pending,
+            revocation_selector("memory", first),
+            revocation_selector("memory", pending),
+        }
 
 
 def test_memory_mode_requires_explicit_versioned_consent_and_can_be_revoked(api):

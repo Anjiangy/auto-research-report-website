@@ -50,15 +50,18 @@ RESPONSE_HEADERS = {"Cache-Control": "no-store", "Vary": "Cookie, Authorization"
 class NotesError(ValueError):
     """Only server-selected codes and messages may cross the HTTP boundary."""
 
-    def __init__(self, status_code, code):
+    def __init__(self, status_code, code, *, retry_after: int | None = None):
         self.status_code = self.status = status_code
+        self.retry_after = retry_after
         self.code = code if code in MESSAGES else "storage_unavailable"
         super().__init__(MESSAGES[self.code])
 
     def response(self):
         headers = dict(RESPONSE_HEADERS)
         if self.status_code == 429:
-            headers["Retry-After"] = "60"
+            headers["Retry-After"] = (
+                str(max(1, int(self.retry_after))) if self.retry_after is not None else "60"
+            )
         return JSONResponse(
             {"error": {"code": self.code, "message": str(self), "requestId": str(uuid4())}},
             status_code=self.status_code,

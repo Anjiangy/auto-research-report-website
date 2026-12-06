@@ -23,7 +23,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const pipelinePreview = mode === "pipeline" && command === "serve" && !isPreview;
   const env = loadEnv(mode, ".", "");
   const researchProxy = env.RESEARCH_API_PROXY
-    ? Object.fromEntries(["/api/research", "/api/agent", "/api/notes", "/auth", "/api/session"]
+    ? Object.fromEntries(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/auth", "/api/session"]
       .map(prefix => [prefix, { target: env.RESEARCH_API_PROXY, changeOrigin: true }]))
     : undefined;
   if (pipelinePreview && !env.VITE_DAILY_REPORTS_DIR) {
@@ -34,6 +34,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
     plugins: [react(), groupValidator],
+    build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },
   };

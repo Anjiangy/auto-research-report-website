@@ -670,12 +670,20 @@ def test_08_sse_64kib_chunking_paginated_replay_window_heartbeat_and_409_resume(
     assert max(sizes) <= 17 and len(sizes) > 59
     assert len(env.rows("SELECT * FROM wb_agent_usage_ledger")) == 2
 
-    gate = asyncio.Event()
-    waiting = worlds(agent_answer_generator=lambda **_: gate.wait())
+    gate, entered = asyncio.Event(), asyncio.Event()
+
+    async def waiting_answer(**_):
+        entered.set()
+        await gate.wait()
+
+    waiting = worlds(agent_answer_generator=waiting_answer)
     wait_turn = waiting.reserve()
 
     async def heartbeat():
         async with Browser(waiting, wait_turn) as browser:
+            # Cooperative checkpoints permit pings during startup too. Measure
+            # journal stability only once the model is actually blocked.
+            await asyncio.wait_for(entered.wait(), 5)
             await browser.until(b": ping\n\n")
             before = waiting.private_rows("SELECT MAX(seq) seq FROM agent_turn_events")[0]["seq"]
             while True:
@@ -1195,6 +1203,7 @@ def test_19_long_term_memory_consent_transitive_undo_and_zero_fts5_residue(world
     # the checkpointed database, transitive descendants and permanent tombstones.
     notes.test_memory_erases_full_derived_provenance_and_fts_bytes(worlds(), action, 2)
     env = worlds(agent_answer_generator=lambda **_: dict(text=ANSWER, memory_proposals=[MEMORY]))
+    env.runtime.legacy_memory_proposals = True
     _, first = env.run_turn()
     assert b"event: memory.proposed" in first.content
     assert env.private_rows("SELECT state,consent_version FROM agent_memories") == [
@@ -1396,6 +1405,7 @@ def test_21_strict_zdr_guardrail_and_dual_track_day_boundaries(worlds, privacy):
 def test_22_zero_private_content_leakage_across_control_db_audit_logs_metrics(worlds, caplog):
     caplog.set_level("INFO")
     env = worlds(agent_answer_generator=lambda **_: dict(text=ANSWER, memory_proposals=[MEMORY]))
+    env.runtime.legacy_memory_proposals = True
     env.run_turn(PRIVATE)
     env.runtime.answer_generator = None
     env.draft(QUERY)

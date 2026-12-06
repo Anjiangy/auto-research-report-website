@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
+  ChartColumn,
   ArrowUpRight,
   BookOpen,
   Boxes,
@@ -156,6 +157,7 @@ export default function SiteLayout({
               <BookOpen size={15} aria-hidden />
               技术专题
             </NavLink>
+            <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
             <NavLink to="/research">
               <Search size={15} aria-hidden />
@@ -220,6 +222,7 @@ export default function SiteLayout({
               <BookOpen size={16} aria-hidden />
               技术专题
             </NavLink>
+            <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
             <NavLink to="/research">
               <Search size={16} aria-hidden />
