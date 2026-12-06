@@ -278,7 +278,7 @@ it("opens the control-plane topic from the directory and resolves each evidence 
   const path = "/topics/" + item.id;
   expect(renderTopic("/topics", item)).toContain(path);
   const overview = renderTopic(path, item);
-  expect(overview.match(/<figure\b/g)).toHaveLength(9);
+  expect(overview.match(/<figure\b/g)).toHaveLength(12);
   expect(overview).toMatch(/问题是什么？.*为什么重要？.*我们怎么做？/s);
   expect(overview.match(/class="cp-arch-link"/g)).toHaveLength(3);
   expect(overview.match(/怎样验证/g)).toHaveLength(7);

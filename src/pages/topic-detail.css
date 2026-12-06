@@ -95,6 +95,20 @@
   flex: 1 1 0;
 }
 
+@media (min-width: 40rem) {
+  .topic-detail-nav:has(> a:nth-child(5)) {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .topic-detail-nav:has(> a:nth-child(5)) a {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding-inline: 0.85rem;
+  }
+}
+
 :is(.topic-detail-nav, .topic-detail-subnav) a:hover {
   background: var(--bg-hover);
   color: var(--ink-primary) !important;

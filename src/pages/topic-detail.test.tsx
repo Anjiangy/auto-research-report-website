@@ -38,11 +38,12 @@ describe("technical topic details", () => {
     ["pipeline-reordering?view=analysis", "专题剖析", 2],
     ["speculative-decoding?view=evidence", "专题剖析", 2],
     ["speculative-decoding?view=analysis", "专题剖析", 2],
-    ["distributed-inference-control-plane", "总览", 6],
-    ["distributed-inference-control-plane?view=guide", "总览", 6],
-    ["distributed-inference-control-plane?view=scheduling", "分布式请求调度", 6],
-    ["distributed-inference-control-plane?view=systems", "论文与实现", 6],
-    ["distributed-inference-control-plane?view=evidence", "实测与工程证据", 6],
+    ["distributed-inference-control-plane", "总览", 7],
+    ["distributed-inference-control-plane?view=guide", "总览", 7],
+    ["distributed-inference-control-plane?view=scheduling", "分布式请求调度", 7],
+    ["distributed-inference-control-plane?view=kv-control", "分布式 KV 控制", 7],
+    ["distributed-inference-control-plane?view=systems", "论文与实现", 7],
+    ["distributed-inference-control-plane?view=evidence", "实测与工程证据", 7],
   ] as const)("uses the shared layout and one active section for %s", (path, active, count) => {
     const html = renderDetail(path);
     expectLayout(html, active, count);

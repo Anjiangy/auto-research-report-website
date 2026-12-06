@@ -8,6 +8,7 @@ import ControlPlaneResume from "./ControlPlaneResume";
 import ControlPlaneEngine from "./ControlPlaneEngine";
 import ControlPlaneLoop from "./ControlPlaneLoop";
 import ControlPlaneTimeline from "./ControlPlaneTimeline";
+import ControlPlaneKvControl from "./ControlPlaneKvControl";
 import "./control-plane-overview.css";
 import { analysis } from "./control-plane-analysis";
 
@@ -16,6 +17,7 @@ const reportBase = "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tr
 export const directions = [
   ["scheduling", "分布式请求调度"],
   ["kv", "分布式 KV 优化"],
+  ["kv-control", "分布式 KV 控制"],
   ["instances", "分布式多实例优化"],
 ] as const;
 
@@ -73,6 +75,10 @@ export default function ControlPlaneOverview({ selected }: { selected?: string }
         <details><summary>研究依据、工程接口与适用边界</summary>
           <p>三图为机制示意。回本判据用于说明取舍；OrbitFlow 的求解目标包含延迟 SLO。这一设计在 RIDE 上的执行与收益仍待引擎接入验证。</p><Analysis direction="kv" /></details>
       </section>
+    </section>}
+    {(!selected || selected === "kv-control") && <section className="topic-card cp-story cp-kvc-story">
+      <h2>分布式 KV 控制</h2>
+      <ControlPlaneKvControl />
     </section>}
     {(!selected || selected === "instances") && <section className="topic-card cp-story cp-pool-story">
       <h2>分布式多实例优化</h2>
