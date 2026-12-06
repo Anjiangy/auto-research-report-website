@@ -31,6 +31,9 @@ env:
   VITE_BASE_PATH: /${{ github.event.repository.name }}/
   # Public Pages only links to the fixed private workbench.
   VITE_WORKBENCH_MODE: public
+  # This development fork previews selection by default; repository variables can override it.
+  # Never enables private sessions or APIs. Other repositories retain the public default.
+  VITE_PUBLIC_SELECTION_PREVIEW: ${{ vars.VITE_PUBLIC_SELECTION_PREVIEW || (github.repository == 'KazzeMaru/auto-research-report-website' && 'true' || 'false') }}
   VITE_WORKBENCH_ORIGIN: ${{ vars.VITE_WORKBENCH_ORIGIN }}
   VITE_CHAT_API_URL: ${{ vars.VITE_CHAT_API_URL }}
 

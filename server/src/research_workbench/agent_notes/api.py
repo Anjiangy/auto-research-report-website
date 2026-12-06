@@ -122,6 +122,14 @@ def build_agent_notes_router(
             json_bytes(response), media_type="application/json", headers=RESPONSE_HEADERS
         )
 
+    @router.get("/api/notes/v1/public-source")
+    async def public_source(request: Request):
+        raw, params = await prepare(request, ("dailyReportId", "anchor"))
+        await service.authenticate_user(request)
+        require(not raw and set(params) == {"dailyReportId", "anchor"})
+        result = await run_in_threadpool(service.resolve_public_source, params)
+        return JSONResponse(result, headers=RESPONSE_HEADERS)
+
     @router.get("/api/notes/v1/items")
     async def list_items(request: Request):
         raw, params = await prepare(

@@ -56,6 +56,28 @@ Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任�
 不放入 VITE 或公开构建。网站后端使用受认证的持久内部协议调用研究引擎；浏览器不直连引擎，
 不通过临时隧道发现、跨域代理或旧匿名接口回退。
 
+### 公开选文预览
+
+`VITE_PUBLIC_SELECTION_PREVIEW=true` 可在 `VITE_WORKBENCH_MODE=public` 下独立开启选文界面，无需部署后端。
+支持已接入的日报正文和固定版本专题报告：选取同一段内的文字、展示选文、复制固定版本定位链接、重新打开链接回放选区。
+保留右侧面板、窄屏入口和淡入淡出效果；核验按钮禁用并提示预览状态，不开启登录会话、后台核验或私域保存。
+研究查询的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
+
+GitHub Pages：开发 fork `KazzeMaru/auto-research-report-website` 默认开启选文预览，合并到 `main` 后自动构建部署。
+组员直接访问 `https://kazzemaru.github.io/auto-research-report-website/#/reports/latest`，无需下载代码、安装依赖或运行本地服务。
+其他仓库默认关闭；可在 **Settings → Secrets and variables → Actions → Variables** 新增 Repository variable：
+名称 `VITE_PUBLIC_SELECTION_PREVIEW`，值 `true`，然后运行 **Actions → Website → Run workflow → main**。
+工作流保持 `VITE_WORKBENCH_MODE: public`。显式设置变量为 `false` 后重新构建可关闭预览，包括上述开发 fork。
+这是构建时开关，修改变量后必须重新构建，不能只刷新旧页面或仅重试旧部署步骤。
+
+本地 PowerShell：
+
+```powershell
+$env:VITE_WORKBENCH_MODE = 'public'
+$env:VITE_PUBLIC_SELECTION_PREVIEW = 'true'
+npm run dev
+```
+
 ### 贡献者
 
 首页主导航的“贡献者”进入 `/#/contributors`，展示曹哲（xmdhb）、Changwu Li（Li-changwu）和 ruicheng（KimmoZAG）的介绍与 GitHub 主页。姓名、头像和个人签名来自公开 GitHub 资料；项目贡献介绍依据本仓库 README 与提交记录。三位当前均未在 GitHub 公开资料中填写独立个人网站。
