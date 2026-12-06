@@ -284,15 +284,18 @@ it("opens the control-plane topic from the directory and resolves each evidence 
   expect(overview.match(/怎样验证/g)).toHaveLength(7);
   expect(overview).toContain("已附真机配对回执");
   expect(overview).toContain("待验证：逐层动态 KV 驻留引擎接入与缩容在线迁移对照");
-  expect(overview).toContain("动态 1–4 副本（观测峰值 3）");
-  expect(overview).toContain("此前 200 秒和 400 秒周期的正弦负载中，新副本都在峰后接单，平均延迟均上升。");
+  expect(overview).toContain("计划扩缩 1–4 副本");
+  expect(overview).toContain("提前扩容能否降低峰段首 token 延迟？");
+  expect(overview).toContain("未通过收益门槛。");
   expect(overview).toContain("整批加速 2.12×</strong><span>固定历史回放 · 每配置一次 · 完成时间（秒）");
   for (const figure of [<KvOverlapFigure />, <PoolScaleIn />]) {
     expect(renderToStaticMarkup(figure)).toContain("<small>教学示意。");
   }
-  for (const file of ["kv-reload.json", "kv-fetch-vs-recompute.json", "ascend-scaling.json"]) {
+  for (const file of ["kv-reload.json", "kv-fetch-vs-recompute.json"]) {
     expect(overview).toContain(`href="${import.meta.env.BASE_URL}evidence/control-plane/${file}"`);
   }
+  expect(overview).toContain("相关：工具等待期对KV进行提前准备");
+  expect(overview).toContain("reports/kv-controller-swe-smith-20261114/README.md");
   for (const [id, title] of [["scheduling", "分布式请求调度"], ["kv", "分布式 KV 优化"], ["instances", "分布式多实例优化"]]) {
     const section = renderTopic(path + "?view=" + id, item);
     expect(section).toContain("<h2>" + title + "</h2>");

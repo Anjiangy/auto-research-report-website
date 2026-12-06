@@ -39,6 +39,7 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .config import WorkbenchConfig, authentication_config
+from .public_content_source import PublicSourceResolver
 from .report_release import LiveReportsManager
 from .runtime import InstanceLock
 from .security import RequestBoundary, StaticCacheToken, error_response
@@ -431,6 +432,9 @@ def create_app(
                     runtime_router.service.revocation_dir = config.revocation_dir
                     notes_router = build_agent_notes_router(
                         **shared, integration_secret_resolver=resolver
+                    )
+                    notes_router.service.public_source_resolver = PublicSourceResolver(
+                        static, live_manager=lambda: live_reports
                     )
                     outbox = AgentOutboxWorker(
                         control_store,

@@ -1,0 +1,174 @@
+"""Version-pinned public text coordinates shared by Notes and future feedback.
+
+No network, schema migration, new storage or model call. Read only manifest-sealed
+artifacts through the existing live-snapshot lease / SafeDirectory boundary.
+"""
+
+import hashlib
+import re
+from datetime import date
+from urllib.parse import quote, unquote
+
+from .report_release import MAX_JSON_BYTES, SafeDirectory, strict_json_loads
+
+PUBLIC_PROJECTION = "public-text-v1"
+SPACE = "[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*"
+LABEL = re.compile(
+    "^(问题|背景与问题|优化方法|核心方法|方法|效果与边界|实验与边界|效果|来源|参考来源)[：:]"
+    + SPACE
+)
+
+
+class SourceResolutionError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def parse_source_identity(identity):
+    if not isinstance(identity, str) or len(identity) > 300:
+        raise SourceResolutionError("invalid_source")
+    match = re.fullmatch(r"(daily|topic):([a-z0-9][a-z0-9-]*)@([a-f0-9]{64})", identity)
+    if not match:
+        raise SourceResolutionError("invalid_source")
+    kind, key, version = match.groups()
+    if kind == "daily":
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", key):
+                raise ValueError
+            date.fromisoformat(key)
+        except ValueError:
+            raise SourceResolutionError("invalid_source") from None
+    return kind, key, version
+
+
+def decode_public_anchor(anchor):
+    if not isinstance(anchor, str) or len(anchor) > 1000:
+        raise SourceResolutionError("invalid_anchor")
+    match = re.fullmatch(r"pub-sel:v1\?ptr=([^&]+)&s=(0|[1-9][0-9]*)&e=([1-9][0-9]*)", anchor)
+    if not match:
+        raise SourceResolutionError("invalid_anchor")
+    encoded, first, last = match.groups()
+    if len(first) > 16 or len(last) > 16:
+        raise SourceResolutionError("invalid_anchor")
+    try:
+        pointer = unquote(encoded, errors="strict")
+    except UnicodeDecodeError:
+        raise SourceResolutionError("invalid_anchor") from None
+    start, end = int(first), int(last)
+    if (
+        not re.fullmatch(r"/(?:[A-Za-z]+|0|[1-9][0-9]*)(?:/(?:[A-Za-z]+|0|[1-9][0-9]*))*", pointer)
+        or quote(pointer, safe="~()*!.'-") != encoded
+        or not 0 <= start < end <= 9007199254740991
+    ):
+        raise SourceResolutionError("invalid_anchor")
+    return pointer, start, end
+
+
+def _parts(parts, *, strip_label=False):
+    texts = [part["text"] for part in parts]
+    if strip_label and parts and not parts[0].get("url"):
+        texts[0] = LABEL.sub("", texts[0], count=1)
+    return "".join(texts)
+
+
+def project_daily(report):
+    blocks = {f"/intro/{i}": _parts(parts) for i, parts in enumerate(report["intro"])}
+    for s, section in enumerate(report["sections"]):
+        for b, block in enumerate(section["blocks"]):
+            pointer = f"/sections/{s}/blocks/{b}"
+            if block["kind"] == "paragraph":
+                blocks[pointer + "/parts"] = _parts(block["parts"])
+            elif block["kind"] == "entry":
+                for p, parts in enumerate(block["paragraphs"]):
+                    blocks[f"{pointer}/paragraphs/{p}"] = _parts(parts, strip_label=True)
+    return blocks
+
+
+def project_topic(report):
+    blocks = {"/abstract": report["abstract"]}
+    for s, section in enumerate(report["sections"]):
+        for p, text in enumerate(section["paragraphs"]):
+            blocks[f"/sections/{s}/paragraphs/{p}"] = text
+        for b, sub in enumerate(section.get("subsections", [])):
+            for p, text in enumerate(sub["paragraphs"]):
+                blocks[f"/sections/{s}/subsections/{b}/paragraphs/{p}"] = text
+        if section.get("conclusion"):
+            blocks[f"/sections/{s}/conclusion"] = section["conclusion"]
+    for i, text in enumerate(report["limitations"]):
+        blocks[f"/limitations/{i}"] = text
+    return blocks
+
+
+def resolve_document(identity, anchor, document, expected_text=None):
+    kind, key, version = parse_source_identity(identity)
+    if not isinstance(document, dict):
+        raise SourceResolutionError("source_unavailable")
+    if (kind == "daily" and (document.get("day"), document.get("sha256")) != (key, version)) or (
+        kind == "topic" and document.get("version") != version
+    ):
+        raise SourceResolutionError("version_mismatch")
+    pointer, start, end = decode_public_anchor(anchor)
+    blocks = project_daily(document) if kind == "daily" else project_topic(document)
+    text = blocks.get(pointer)
+    if text is None or end > len(text):
+        raise SourceResolutionError("position_mismatch")
+    excerpt = text[start:end]
+    # ECMAScript trim whitespace; do not use Python's broader str.isspace set.
+    if re.fullmatch(SPACE, excerpt) or len(excerpt) > 20000:
+        raise SourceResolutionError("invalid_excerpt")
+    if expected_text is not None and excerpt != expected_text:
+        raise SourceResolutionError("quote_mismatch")
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+        raise SourceResolutionError("invalid_unicode")
+    return {
+        "target": {"dailyReportId": identity, "anchor": anchor},
+        "highlightText": excerpt,
+        "projectionVersion": PUBLIC_PROJECTION,
+        "blockPointer": pointer,
+        "start": start,
+        "end": end,
+    }
+
+
+class PublicSourceResolver:
+    def __init__(self, static=None, *, live_manager=lambda: None):
+        self.static = static
+        self.live_manager = live_manager
+
+    def resolve(self, target, expected_text=None):
+        identity, anchor = target.get("dailyReportId"), target.get("anchor")
+        kind, key, version = parse_source_identity(identity)
+        decode_public_anchor(anchor)
+        folder = key if kind == "daily" else f"topic-reports/{key}"
+        path = f"word-reports/{folder}/{version}/report.json"
+        manager = self.live_manager()
+        snapshot = manager.acquire() if manager is not None else None
+        root = None
+        try:
+            files = snapshot.files if snapshot else (self.static.files if self.static else {})
+            metadata = files.get(path)
+            if metadata is None:
+                raise SourceResolutionError("source_unavailable")
+            root = snapshot.root if snapshot else SafeDirectory(self.static.directory)
+            raw = root.read(path, size=metadata["size"], limit=MAX_JSON_BYTES)
+            if hashlib.sha256(raw).hexdigest() != metadata["sha256"]:
+                raise SourceResolutionError("artifact_mismatch")
+            result = resolve_document(identity, anchor, strict_json_loads(raw), expected_text)
+            result["artifactSha256"] = metadata["sha256"]
+            return result
+        except SourceResolutionError:
+            raise
+        except (ValueError, KeyError, TypeError, OSError):
+            raise SourceResolutionError("source_unavailable") from None
+        finally:
+            if snapshot:
+                snapshot.release()
+            elif root is not None:
+                root.close()
+
+
+def is_public_selection(target):
+    return str(target.get("dailyReportId", "")).startswith(("daily:", "topic:")) or str(
+        target.get("anchor", "")
+    ).startswith("pub-sel:")

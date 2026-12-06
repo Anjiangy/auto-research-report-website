@@ -1,0 +1,135 @@
+# 公共内容选取与原文定位交接说明
+
+本增量基于 #126 合入后的 main（`09c1bb2624d8d374a3479198557dd6979b8e4e0b`），落实 #114 的公共 SourceResolver、文本投影和共享 Golden 要求，是 #135 评论、反馈、AI 三组的共同前置。它不代表三个功能或 PR 1 的全部工作已经完成。
+
+## 本次交付及范围
+
+用户在**工作台**的公开日报、固定版本专题报告正文中选择一句或一段文字，可核验原文、复制定位链接，再次打开链接恢复固定版本和选区。同一段内可跨链接、加粗等 DOM 节点；跨段落明确拒绝。用户无需手工填写报告 ID 或字符位置。
+
+- 日报：导语、普通正文段落、条目的问题/方法/边界/来源正文；按源 JSON 索引定位，来源行移至页脚、筛选条目不重新编号。
+- 专题：摘要、章节及子章节段落、章节结论、局限段落。编辑导引、动态示意图、统计图、标题、引用按钮、表格及暂未标记的其他字段不在本次范围。
+- 私人研究报告：继续使用已有 `WorkbenchReportSelection` 和私人报告生命周期；本次复用其 DOM 捕获和 Unicode 换算，不更改私人报告协议。
+- 静态镜像：只显示到可信工作台固定版本的干净链接，不调用 Notes API，不传递原页面查询参数、选中文本或令牌。
+- 本次只提供选区公共组件和回调；评论编辑器、正负反馈表单、AI 对话界面分别由对应小组实现。
+
+## 数据流
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant W as 页面选区组件
+    participant S as Notes API / SourceResolver
+    participant F as 已封存的公开报告文件
+    participant K as 本人既有 Notes 私域存储
+    U->>W: 选取同一段正文
+    W->>W: DOM → 文本投影 → 码点区间
+    W->>S: GET public-source（版本标识、anchor）
+    S->>F: 读取清单中的固定版本，校验文件哈希
+    F-->>S: report.json
+    S->>S: 同版投影、区间及原文核验
+    S-->>W: 标准原文与坐标
+    W-->>U: 核验成功 / 复制定位链接
+    Note over W,K: 后续评论组接入已有 Notes PUT，不新建评论数据库
+    W->>S: Notes PUT（target、highlightText、评论等）
+    S->>S: 再次核验，不信任之前的前端核验结果
+    S->>K: 仅写入当前用户的私有笔记
+    K-->>W: 已有 Notes 回执
+```
+
+## 前后端共同契约
+
+`PublicSelection` 由前端公共模块导出：
+
+```ts
+{
+  source: { kind: "daily" | "topic", id: string, version: string },
+  target: { dailyReportId: string, anchor: string, title?: string },
+  highlightText: string,
+  blockPointer: string,
+  start: number,
+  end: number
+}
+```
+
+沿用 Notes v1 已有 `{dailyReportId, anchor, title?}` 分支，不增加数据库字段或新的 target 分支。`dailyReportId` 在这里是历史字段名，其规范值为：
+
+- 日报：`daily:2026-12-02@<64位小写版本哈希>`。
+- 专题：`topic:aclgraph@<64位小写版本哈希>`。
+- anchor：`pub-sel:v1?ptr=%2Fsections%2F0%2Fparagraphs%2F0&s=3&e=5`。
+
+anchor 最多 1000 字符，只含结构指针和位置，不含 `exact`、`pre`、`suf` 或任意扩展字段。原文只放在 Notes 已有的 `highlightText` 中。已有非规范旧 target 不做批量重写；新的 `daily:`、`topic:` 和 `pub-sel:` 命名空间必须接受严格核验。
+
+位置采用 **Unicode 码点的左闭右开区间 `[start,end)`**，不是 JavaScript UTF-16 下标或视觉字形数；emoji 算一个码点，`e` 加组合重音算两个。不做 Unicode 归一化、空格合并或换行替换。投影版本是 `public-text-v1`；以后修改投影规则必须保留旧规则的解析能力，不能静默改变已有 anchor 的含义。
+
+日报正文原有“问题：”“方法：”等标签由同一解析函数拆除后展示；Python 使用同样规则和显式空白集合。其指针仍指向**源 JSON**中的段落，不是拆除标签后的新数据库记录。捕获与回放都检查整个 DOM 文本块是否匹配投影，避免只匹配到碰巧相同的片段。
+
+## API 与后端处理
+
+新增只读接口：
+
+```http
+GET /api/notes/v1/public-source?dailyReportId=<URL编码的标识>&anchor=<URL编码的anchor>
+```
+
+复用 Notes 的 Cookie/PAT 认证；响应 `Cache-Control: no-store`。请求无 body，只接受这两个参数，不接受客户端文件路径、URL 或用户 ID。
+
+```json
+{
+  "target": {"dailyReportId": "topic:sample@<version>", "anchor": "pub-sel:v1?ptr=%2Fabstract&s=2&e=3"},
+  "highlightText": "😀",
+  "projectionVersion": "public-text-v1",
+  "artifactSha256": "<report.json文件字节哈希>",
+  "blockPointer": "/abstract",
+  "start": 2,
+  "end": 3
+}
+```
+
+`version` 是报告版本标识，`artifactSha256` 是清单中 JSON 文件的字节哈希，二者不能混用。返回示例中的尖括号是说明用占位符。
+
+服务端从现有发布清单及 `LiveReportsManager` 快照租约读取版本文件；无 live 快照时读取既有工作台静态构建清单。使用 `SafeDirectory`、字节大小上限和 SHA-256 校验，所有租约在成功或失败后释放，不从网络临时抓取原文。
+
+| 情况 | 行为 |
+| --- | --- |
+| 正常、版本和位置存在 | 返回服务端重建的原文与坐标 |
+| 未登录、权限或令牌 scope 不足 | 沿用 Notes 401/403 |
+| 固定版本不在当前已发布清单中 | 404，不切换到最新版本 |
+| 非法标识/anchor、越界、版本不符、文件哈希不符或伪造原文 | 422；写入失败 |
+| 存储不可用 | 沿用 Notes 503 错误处理 |
+
+Notes 现有直接 PUT 和 HMAC 批量写入都通过公共核验。客户端跳过只读核验按钮，也不能写入伪造原文。批量中的原文契约错误会回滚该批次并返回错误，不引入新的批量状态枚举。已有幂等回执、版本冲突、永久删除屏障优先执行；源文件不可用不阻止用户删除笔记。读取已存笔记无需重新读取公开文件，但跳转原文仍可能显示版本不可用。
+
+本接口不创建笔记，也不是永久的“核验授权凭证”。反馈组必须在其服务端写入路径复用 `PublicSourceResolver.resolve(target, expected_text)`，不能信任客户端的“已核验”标记。AI 也不直接执行任意 SQL。
+
+## 后续三组怎样接入
+
+| 小组 | 直接复用 | 需要该组完成 |
+| --- | --- | --- |
+| 评论 | `PublicContentSelection` 的 `onSelectionChange` / `onVerifiedSelection`、`WorkbenchNotesApi`、Notes 私有 CRUD | 评论入口、编辑/列表交互、版本和幂等回执处理；把 `target`、`highlightText` 原样放入现有 upsert 事件 |
+| 反馈 | 相同 target/原文及 Python resolver | 正负反馈 UI、反馈记录接口和存储、批处理与人工复核；提交必须附原文，并在服务端再次核验 |
+| AI 检索 | 既有本人 Notes 检索与 `publicSelectionPath(note.target)` | 接入本人已授权检索工具、答案引用与原文链接；不检索他人私域，不新建第二份笔记数据源 |
+
+`onSelectionChange` 是本地捕获结果，适合打开输入面板；`onVerifiedSelection` 仅在服务器返回与当前选区完全一致后触发。取消、换报告版本和会话清理会清空选区、取消请求，迟到的响应不会恢复旧选区。组员应扩展这个公共工具栏/回调，不分别实现三套坐标计算。
+
+定位链接由 `publicSelectionPath` 生成，固定 `version` 和 `selection`；专题额外 `view=report`，确保跳转到报告正文而非交互导引。专题历史版本缺失会明确提示；日报继续使用原有固定版本加载器。链接仅含公开源元数据；评论文本和原文不会进入 URL。
+
+## 验证与验收
+
+共享的 `golden.json` 由 TypeScript、Python 测试直接读取，覆盖 emoji、组合字符、重复句子、换行空格、标签拆分、原始段落索引，以及非法编码、越界与非规范来源。额外测试覆盖真实组件 DOM、定位回放、服务器核验回调、静态镜像、Notes 真实 SQLite 存取、其他账号不可读、删除屏障、CSRF、viewer 权限和 HMAC 批量写入。
+
+标准环境为 Node 22、Linux Python 3.11+，后端有既有 `fcntl` 依赖。复现命令：
+
+```sh
+npm ci
+python3 -m venv server/.venv
+server/.venv/bin/pip install -e 'server[dev]'
+RESEARCH_WORKBENCH_PYTHON="$PWD/server/.venv/bin/python" npm test -- --maxWorkers=4
+server/.venv/bin/python -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py -n 2 --dist=loadfile --max-worker-restart=0 -W error::ResourceWarning
+server/.venv/bin/ruff check server/src server/tests
+server/.venv/bin/ruff format --check server/src server/tests
+npm run build
+```
+
+跨仓库执行引擎集成测试不属于本改动；沿用其独立 CI。本地 Windows 检出需关闭自动 CRLF 转换，以保留仓库封存材料的字节哈希。
+
+人工验收：在启用 `VITE_WORKBENCH_MODE=enabled` 的工作台打开报告，选中同一段内含链接或 emoji 的文字，核验后复制链接，重新打开应显示相同版本与选区；跨段落应提示不支持；退出或切换账号应清除工具栏状态。真实后端核验需要已有同源工作台服务、登录会话以及已发布版本文件，单独 Vite 静态预览不能模拟这些条件。
