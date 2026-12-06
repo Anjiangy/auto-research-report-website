@@ -159,7 +159,7 @@
 .wb-agent-workspace .wb-agent-title-edit { min-height: 28px; padding: 0 2px; border: 0; color: var(--ink-primary); background: transparent; font-weight: 600; }
 .wb-agent-workspace .wb-agent-sidebar-footer .wb-header-account { width: 100%; }
 .wb-agent-workspace .wb-agent-sidebar-footer .wb-header-account summary { width: 100%; padding: 8px; justify-content: flex-start; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-account-menu { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; max-height: 65dvh; overflow-y: auto; }
+.wb-agent-workspace .wb-agent-sidebar-footer .wb-account-menu { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; width: min(20rem, 100%); max-height: 65dvh; overflow-y: auto; }
 .wb-agent-dialog .wb-agent-knowledge-settings { margin: 0; border: 0; padding: 0; }
 .wb-agent-dialog .wb-agent-switch-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border-default); }
 .wb-agent-dialog .wb-agent-switch-row small { display: block; color: var(--ink-secondary); font-size: 12px; margin-top: 3px; }
